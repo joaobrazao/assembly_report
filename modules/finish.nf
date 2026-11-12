@@ -1,16 +1,15 @@
 // Stages: decontam, mito, evaluate, freeze
 
 process FCS_ADAPTOR {
-    container 'ncbi/fcs-adaptor:0.5.5'
-    shell '/bin/sh', '-ue'          // distroless image: no bash
-    publishDir "${params.outdir}/06_decontam", mode: 'copy', pattern: '*.txt'
+    container 'appgenomics/fcs-adaptor:0.5.5'   // ncbi/fcs-adaptor:0.5.5 with /bin/bash; containers/fcs-adaptor
+    publishDir "${params.outdir}/07_decontam", mode: 'copy', pattern: '*.txt'
 
     input:
     tuple val(name), path(fasta)
 
     output:
     tuple val(name), path("${name}.adaptor_clean.fa"), emit: fasta
-    path "${name}.fcs_adaptor_report.txt"
+    tuple val(name), path("${name}.fcs_adaptor_report.txt"), emit: report
 
     script:
     """
@@ -29,7 +28,7 @@ process KRAKEN {
     // chance k-mer matches, and the whole assembly can be flagged as contaminant.
     label 'heavy'
     container 'quay.io/biocontainers/kraken2:2.17.2--pl5321h3be2455_0'
-    publishDir "${params.outdir}/06_decontam", mode: 'copy', pattern: '*.kreport'
+    publishDir "${params.outdir}/07_decontam", mode: 'copy', pattern: '*.kreport'
 
     input:
     tuple val(name), path(fasta)
@@ -48,34 +47,55 @@ process KRAKEN {
     "touch ${name}.kraken ${name}.kreport"
 }
 
-process KRAKEN_FILTER {
-    // Removes contigs classified as Bacteria (2), Archaea (2157) or Viruses (10239).
-    // Eukaryotic hits are kept: with a database lacking fish, they are unreliable.
-    container 'quay.io/biocontainers/krakentools:1.2.1--pyh7e72e81_0'
-    publishDir "${params.outdir}/06_decontam", mode: 'copy'
+process CONTIG_DEPTH {
+    // Read alignments to the candidate, for per-contig depth in the contamination review
+    label 'heavy'
+    container 'quay.io/biocontainers/minimap2:2.31--h118bc1c_0'
 
     input:
-    tuple val(name), path(fasta), path(kraken), path(kreport)
+    tuple val(name), path(fasta)
+    path reads
 
     output:
-    tuple val(name), path("${name}.clean.fa"), emit: fasta
-    path "${name}.removed.fa"
+    tuple val(name), path("${name}.reads.paf.gz")
 
     script:
     """
-    extract_kraken_reads.py -k $kraken -r $kreport -s $fasta -t 2 2157 10239 \\
-        --include-children --exclude -o ${name}.clean.fa
-    extract_kraken_reads.py -k $kraken -r $kreport -s $fasta -t 2 2157 10239 \\
-        --include-children -o ${name}.removed.fa
+    minimap2 -x map-ont -t $task.cpus --secondary=no $fasta $reads | gzip > ${name}.reads.paf.gz
     """
 
     stub:
-    "touch ${name}.clean.fa ${name}.removed.fa"
+    "echo | gzip > ${name}.reads.paf.gz"
+}
+
+process CONTIG_REVIEW {
+    // Removes a contig only when a non-eukaryotic classification is supported by atypical
+    // GC or depth; otherwise it is kept and flagged for review (bin/review_contigs.py)
+    container 'appgenomics/pytools:1.0'
+    publishDir "${params.outdir}/07_decontam", mode: 'copy'
+
+    input:
+    tuple val(name), path(fasta), path(kraken), path(kreport), path(paf)
+
+    output:
+    tuple val(name), path("${name}.clean.fa"), emit: fasta
+    tuple val(name), path("${name}.contig_review.tsv"), emit: table
+    path "${name}.removed.fa"
+    tuple val(name), path("${name}.contig_review.png"), emit: png
+
+    script:
+    """
+    review_contigs.py $fasta $kraken $kreport $paf $name \
+        --gc_tolerance ${params.review_gc_tolerance} --depth_ratio ${params.review_depth_ratio}
+    """
+
+    stub:
+    "cp $fasta ${name}.clean.fa; touch ${name}.contig_review.tsv ${name}.removed.fa ${name}.contig_review.png"
 }
 
 process MITO_REFERENCE {
     // Fetched once for all candidates: parallel requests are rejected by NCBI (HTTP 429)
-    container 'ghcr.io/marcelauliano/mitohifi:master'
+    container 'ghcr.io/marcelauliano/mitohifi@sha256:2c081d17716543c4aa5c0704df9b5e5568a6c8aa3cb3684cfc9c75df7c845e0e'   // MitoHiFi 3.2.1
     errorStrategy 'retry'
     maxRetries 3
 
@@ -97,15 +117,15 @@ process MITO_REFERENCE {
 
 process MITOHIFI {
     label 'heavy'
-    container 'ghcr.io/marcelauliano/mitohifi:master'
-    publishDir "${params.outdir}/07_mito/${name}", mode: 'copy', pattern: 'mitohifi/{final_mitogenome.*,contigs_stats.tsv,mitohifi.log}'
+    container 'ghcr.io/marcelauliano/mitohifi@sha256:2c081d17716543c4aa5c0704df9b5e5568a6c8aa3cb3684cfc9c75df7c845e0e'   // MitoHiFi 3.2.1
+    publishDir "${params.outdir}/06_mito/${name}", mode: 'copy', pattern: 'mitohifi/{final_mitogenome.*,contigs_stats.tsv,mitohifi.log}'
 
     input:
     tuple val(name), path(fasta)
     tuple path(ref_fasta), path(ref_gb)
 
     output:
-    tuple val(name), path(fasta), path('mitohifi/final_mitogenome.fasta'), path('mitohifi/contigs_stats.tsv'), emit: mito
+    tuple val(name), path(fasta), path('mitohifi/final_mitogenome.fasta'), path('mitohifi/contigs_stats.tsv'), path('mitohifi/hits.blastn'), emit: mito
     tuple val(name), path('mitohifi/final_mitogenome.gb'), optional: true, emit: genbank
     path 'mitohifi/final_mitogenome.*'
     path 'mitohifi/mitohifi.log'
@@ -126,22 +146,25 @@ process MITOHIFI {
             exit 1
         fi
     fi
+    # BLAST table of contigs against the reference, for the NUMT rule in SPLIT_MITO
+    hits=\$(find . -name contigs.blastn | head -n 1)
+    if [ -n "\$hits" ]; then cp "\$hits" hits.blastn; else : > hits.blastn; fi
     """
 
     stub:
-    "mkdir mitohifi && touch mitohifi/final_mitogenome.fasta mitohifi/contigs_stats.tsv mitohifi/mitohifi.log"
+    "mkdir mitohifi && touch mitohifi/final_mitogenome.fasta mitohifi/contigs_stats.tsv mitohifi/mitohifi.log mitohifi/hits.blastn"
 }
 
 process MITO_MAP {
     // Circular map of the mitogenome (bin/plot_mitogenome.py), for the report
-    container 'appgenomics/pycirclize:1.10.1'      // built from containers/pycirclize
-    publishDir "${params.outdir}/07_mito/${name}", mode: 'copy'
+    container 'appgenomics/pytools:1.0'      // built from containers/pytools
+    publishDir "${params.outdir}/06_mito/${name}", mode: 'copy'
 
     input:
     tuple val(name), path(genbank)
 
     output:
-    path 'mitogenome_map.png'
+    tuple val(name), path('mitogenome_map.png')
 
     script:
     """
@@ -153,25 +176,53 @@ process MITO_MAP {
 }
 
 process SPLIT_MITO {
-    // Drops the mitochondrial contigs from the nuclear set
-    container 'quay.io/biocontainers/seqkit:2.14.0--hb192632_0'
-    publishDir "${params.outdir}/07_mito/${name}", mode: 'copy', pattern: '*.txt'
+    // Drops mitochondrial contigs from the nuclear set; contigs only partly covered by
+    // the reference mitogenome are kept and flagged as possible NUMT carriers (bin/split_mito.py)
+    container 'appgenomics/pytools:1.0'
+    publishDir "${params.outdir}/06_mito/${name}", mode: 'copy', pattern: '*.tsv'
 
     input:
-    tuple val(name), path(fasta), path(mito), path(stats)
+    tuple val(name), path(fasta), path(mito), path(stats), path(blast)
 
     output:
-    tuple val(name), path("${name}.nuclear.fa"), path(mito), emit: split
-    path 'mito_contig_ids.txt'
+    tuple val(name), path("${name}.nuclear.fa"), emit: nuclear
+    tuple val(name), path("${name}.mito.fa"), path("${name}.mito_stats.tsv"), emit: mito
+    path "${name}.mito_contigs.tsv"
 
     script:
     """
-    grep -v '^#' $stats | cut -f1 | grep -v -x -e final_mitogenome -e contig_id > mito_contig_ids.txt || true
-    seqkit grep -v -f mito_contig_ids.txt $fasta > ${name}.nuclear.fa
+    split_mito.py $fasta $stats $name --blast $blast --min_cover ${params.mito_min_cover}
+    cp $mito ${name}.mito.fa
+    cp $stats ${name}.mito_stats.tsv
     """
 
     stub:
-    "touch ${name}.nuclear.fa mito_contig_ids.txt"
+    "cp $fasta ${name}.nuclear.fa; touch ${name}.mito_contigs.tsv ${name}.mito.fa ${name}.mito_stats.tsv"
+}
+
+process MITO_SELECT {
+    // One mitogenome for the sample, chosen on quality (bin/select_mitogenome.py)
+    container 'appgenomics/pytools:1.0'
+    publishDir "${params.outdir}/06_mito", mode: 'copy', pattern: 'mito_choice.json'
+
+    input:
+    path files                      // <name>.mito.fa and <name>.mito_stats.tsv of every candidate
+    val names
+    val chosen
+    val reference
+
+    output:
+    path 'mitogenome.fa', emit: fasta
+    path 'mito_choice.json', emit: choice
+
+    script:
+    def args = names.collect { n -> "${n}=${n}.mito.fa,${n}.mito_stats.tsv" }.join(' ')
+    """
+    select_mitogenome.py --chosen $chosen --order ${params.assemblers} --reference "$reference" $args
+    """
+
+    stub:
+    "touch mitogenome.fa; echo '{}' > mito_choice.json"
 }
 
 process GFASTATS {
@@ -202,7 +253,9 @@ process BUSCO {
     path downloads                  // optional pre-downloaded BUSCO data
 
     output:
-    tuple val(name), path("busco_${name}/short_summary*")
+    tuple val(name), path("busco_${name}/short_summary*.json"), emit: json
+    tuple val(name), path("busco_${name}/run_*/full_table.tsv"), emit: table
+    path "busco_${name}/short_summary*.txt"
 
     script:
     def dl = downloads ? "--download_path $downloads --offline" : ''
@@ -211,7 +264,7 @@ process BUSCO {
     """
 
     stub:
-    "mkdir busco_${name} && touch busco_${name}/short_summary.txt"
+    "mkdir -p busco_${name}/run_x && touch busco_${name}/short_summary.x.json busco_${name}/short_summary.x.txt busco_${name}/run_x/full_table.tsv"
 }
 
 process MERYL_DB {
@@ -299,61 +352,30 @@ process TIDK {
 }
 
 process FREEZE {
-    // Final FASTA: nuclear contigs sorted by length and renamed, plus the mitogenome.
-    // The manifest is the entry point for the later stages (--manifest); its paths are
-    // relative to its own directory, so the folder can be moved or delivered as is.
+    // Final FASTA: nuclear contigs sorted by length and renamed, plus the mitogenome as MT
     container 'quay.io/biocontainers/seqkit:2.14.0--hb192632_0'
-    publishDir "${params.outdir}/09_freeze", mode: 'copy'
 
     input:
     tuple val(name), path(nuclear)
     path mito, stageAs: 'mito_in.fa'
 
     output:
-    path "${prefix}.fa", emit: fasta
-    path "${prefix}.fa.sha256"
-    path "${prefix}.mitogenome.fa"
-    path "${prefix}.contig_names.tsv"
-    path 'manifest.json', emit: manifest
+    tuple path("${prefix}.fa"), path("${prefix}.fa.sha256"), path("${prefix}.mitogenome.fa"), path("${prefix}.contig_names.tsv")
 
     script:
     prefix = "${params.sample}.v${params.version}"
     """
     seqkit sort -l -r $nuclear > sorted.fa
     seqkit replace -p '.+' -r 'ctg{nr}' --nr-width 6 sorted.fa > ${prefix}.fa
-
-    # Correspondence between the released and the original sequence names
     printf 'final_id\\toriginal_id\\tlength\\n' > ${prefix}.contig_names.tsv
     paste <(seqkit seq -n -i ${prefix}.fa) <(seqkit fx2tab -n -i -l sorted.fa) >> ${prefix}.contig_names.tsv
-
-    # The mitogenome is empty when no candidate assembled it
     seqkit head -n 1 $mito > mito_one.fa
     seqkit replace -p '.+' -r 'MT' mito_one.fa > ${prefix}.mitogenome.fa
-    mito_path=null
-    mito_id=null
     if [ -s ${prefix}.mitogenome.fa ]; then
         cat ${prefix}.mitogenome.fa >> ${prefix}.fa
         seqkit fx2tab -n -i -l mito_one.fa | awk '{print "MT\\t" \$0}' >> ${prefix}.contig_names.tsv
-        mito_path='"${prefix}.mitogenome.fa"'
-        mito_id='"MT"'
     fi
     sha256sum ${prefix}.fa > ${prefix}.fa.sha256
-
-    cat > manifest.json <<EOF
-    {
-      "sample": "${params.sample}",
-      "version": "${params.version}",
-      "species": "${params.species ?: 'unconfirmed'}",
-      "assembler": "${name}",
-      "assembly": "${prefix}.fa",
-      "sha256": "\$(cut -d' ' -f1 ${prefix}.fa.sha256)",
-      "mitogenome": \$mito_path,
-      "mito_id": \$mito_id,
-      "contig_names": "${prefix}.contig_names.tsv",
-      "evaluation": "../08_evaluate/${name}",
-      "frozen_on": "\$(date -I)"
-    }
-    EOF
     """
 
     stub:
@@ -362,20 +384,124 @@ process FREEZE {
     echo ">ctg000001" > ${prefix}.fa
     touch ${prefix}.mitogenome.fa ${prefix}.contig_names.tsv
     sha256sum ${prefix}.fa > ${prefix}.fa.sha256
-    cat > manifest.json <<EOF
-    {
-      "sample": "${params.sample}",
-      "version": "${params.version}",
-      "species": "${params.species ?: 'unconfirmed'}",
-      "assembler": "${name}",
-      "assembly": "${prefix}.fa",
-      "sha256": "\$(cut -d' ' -f1 ${prefix}.fa.sha256)",
-      "mitogenome": null,
-      "mito_id": null,
-      "contig_names": "${prefix}.contig_names.tsv",
-      "evaluation": "../08_evaluate/${name}",
-      "frozen_on": "\$(date -I)"
-    }
-    EOF
     """
+}
+
+process RELEASE_RECORD {
+    // manifest.json and evidence/: everything needed to audit the frozen assembly,
+    // with paths relative to the folder (bin/write_manifest.py)
+    container 'appgenomics/pytools:1.0'
+    publishDir "${params.outdir}/09_freeze", mode: 'copy'
+
+    input:
+    tuple path(fasta), path(sha), path(mito), path(names)
+    path decision
+    path mito_choice
+    path evidence, stageAs: 'evidence_in/*'
+    path provenance                 // params.json, software.tsv, run.json
+
+    output:
+    path fasta, emit: fasta
+    path 'manifest.json', emit: manifest
+    path sha
+    path mito
+    path names
+    path 'decision.json'
+    path 'evidence', emit: evidence
+
+    script:
+    """
+    mkdir evidence && cp -L evidence_in/* evidence/
+    cp -L params.json software.tsv evidence/
+    cp -L $mito_choice evidence/mito_choice.json
+    [ "$decision" = decision.json ] || cp -L $decision decision.json
+    write_manifest.py --assembly $fasta --sha256 $sha --mitogenome $mito --names $names \\
+        --decision decision.json --mito_choice evidence/mito_choice.json --run run.json \\
+        --sample "${params.sample}" --version "${params.version}" --species "${params.species ?: 'unconfirmed'}"
+    """
+
+    stub:
+    """
+    mkdir evidence
+    [ -e decision.json ] || echo '{"chosen": "stub"}' > decision.json
+    write_manifest.py --assembly $fasta --sha256 $sha --mitogenome $mito --names $names \\
+        --decision decision.json --mito_choice $mito_choice --run run.json \\
+        --sample "${params.sample}" --version "${params.version}" --species "${params.species ?: 'unconfirmed'}"
+    """
+}
+
+process SUMMARISE {
+    // One metrics.json per candidate (bin/summarise_candidate.py)
+    container 'appgenomics/pytools:1.0'
+    publishDir "${params.outdir}/08_evaluate/${name}", mode: 'copy'
+
+    input:
+    tuple val(name), path(files, stageAs: 'in/*')
+    path profile
+
+    output:
+    path "${name}.metrics.json"
+
+    script:
+    def all = files instanceof List ? files : [files]
+    def pick = { pattern -> all.find { it.name ==~ pattern }?.with { "in/${it.name}" } }
+    def args = [gfastats: pick(/.*\.gfastats\.tsv/), busco: pick(/short_summary.*\.json/),
+                merqury_qv: pick(/${name}\.merqury\.qv/), merqury_completeness: pick(/.*completeness\.stats/),
+                inspector: pick(/summary_statistics/), tidk: pick(/.*telomeric_repeat_windows\.tsv/),
+                review: pick(/.*contig_review\.tsv/)]
+        .findAll { k, v -> v }.collect { k, v -> "--${k} ${v}" }.join(' ')
+    def chrom = params.chromosomes ? "--chromosomes ${params.chromosomes}" : ''
+    """
+    summarise_candidate.py $name $args --profile $profile $chrom
+    """
+
+    stub:
+    "echo '{\"candidate\": \"${name}\"}' > ${name}.metrics.json"
+}
+
+process COMPARE {
+    // Candidates against conf/criteria.yaml, with EBP-style notation (bin/compare_candidates.py)
+    container 'appgenomics/pytools:1.0'
+    publishDir "${params.outdir}/08_evaluate", mode: 'copy'
+
+    input:
+    path metrics
+    path criteria
+
+    output:
+    path 'comparison.json', emit: json
+    path 'comparison.tsv'
+
+    script:
+    def exc = (params.busco_dup_exception ? "--busco_dup_exception \"${params.busco_dup_exception}\" " : '') +
+              (params.busco_low_exception ? "--busco_low_exception \"${params.busco_low_exception}\"" : '')
+    """
+    compare_candidates.py compare $criteria $metrics $exc
+    """
+
+    stub:
+    "echo '{\"candidates\": []}' > comparison.json; touch comparison.tsv"
+}
+
+process DECISION {
+    // Records why the frozen candidate was accepted (bin/compare_candidates.py decide)
+    container 'appgenomics/pytools:1.0'
+
+    input:
+    path comparison
+    val chosen
+
+    output:
+    path 'decision.json'
+
+    script:
+    """
+    cat > reason.txt <<'REASON'
+${params.freeze_reason}
+REASON
+    compare_candidates.py decide $comparison --chosen $chosen --reason "\$(cat reason.txt)"
+    """
+
+    stub:
+    "echo '{\"chosen\": \"${chosen}\"}' > decision.json"
 }

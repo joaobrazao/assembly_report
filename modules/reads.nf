@@ -3,25 +3,28 @@
 process BAM_TO_FASTQ {
     label 'heavy'
     container 'quay.io/biocontainers/samtools:1.25--h9dcdb79_0'
-    publishDir "${params.outdir}/01_reads_qc", mode: 'copy', pattern: '*.txt'
+    publishDir "${params.outdir}/01_reads_qc", mode: 'copy', pattern: '*.{txt,sha256}'
 
     input:
     path bam
 
     output:
     path "${params.sample}.raw.fastq.gz", emit: fastq
-    path '*.txt'
+    path 'read_groups.txt', emit: read_groups
+    path 'reads_bam.sha256', emit: sha256
+    path 'move_tables_in_first_1000.txt'
 
     script:
     """
     # Basecaller model and move tables determine how dorado polish behaves
     samtools view -H $bam | grep '^@RG' > read_groups.txt || true
+    sha256sum $bam | cut -d' ' -f1 > reads_bam.sha256
     samtools head -h 0 -n 1000 $bam | grep -c 'mv:B:' > move_tables_in_first_1000.txt || true
     samtools fastq -@ $task.cpus -0 ${params.sample}.raw.fastq.gz $bam
     """
 
     stub:
-    "touch ${params.sample}.raw.fastq.gz read_groups.txt"
+    "touch ${params.sample}.raw.fastq.gz read_groups.txt move_tables_in_first_1000.txt; echo stub > reads_bam.sha256"
 }
 
 process FILTER_READS {
@@ -106,24 +109,26 @@ process NANOPLOT {
 
 process KMC_HISTO {
     label 'heavy'
+    maxForks 1                      // the two k values run one after the other: each uses the full memory
     container 'quay.io/biocontainers/kmc:3.2.4--h5814d7d_6'
     publishDir "${params.outdir}/02_kmer_profile", mode: 'copy'
 
     input:
     path fastq
+    each k
 
     output:
-    path "${params.sample}.k${params.kmer}.histo"
+    tuple val(k), path("${params.sample}.k${k}.histo")
 
     script:
     """
     mkdir kmc_tmp
-    kmc -k${params.kmer} -t$task.cpus -m${task.memory.toGiga()} -ci1 -cs10000 $fastq db kmc_tmp
-    kmc_tools transform db histogram ${params.sample}.k${params.kmer}.histo -cx10000
+    kmc -k${k} -t$task.cpus -m${task.memory.toGiga()} -ci1 -cs10000 $fastq db kmc_tmp
+    kmc_tools transform db histogram ${params.sample}.k${k}.histo -cx10000
     """
 
     stub:
-    "touch ${params.sample}.k${params.kmer}.histo"
+    "touch ${params.sample}.k${k}.histo"
 }
 
 process GENOMESCOPE {
@@ -131,16 +136,37 @@ process GENOMESCOPE {
     publishDir "${params.outdir}/02_kmer_profile", mode: 'copy'
 
     input:
-    path histo
+    tuple val(k), path(histo)
 
     output:
-    path 'genomescope'
+    path "genomescope_k${k}"
 
     script:
     """
-    genomescope2 -i $histo -o genomescope -k ${params.kmer} -p ${params.ploidy} -n ${params.sample}
+    genomescope2 -i $histo -o genomescope_k${k} -k ${k} -p ${params.ploidy} -n ${params.sample}
     """
 
     stub:
-    "mkdir genomescope"
+    "mkdir genomescope_k${k} && printf 'Genome Haploid Length  NA  1,000 bp\\nModel Fit  95%%  96%%\\n' > genomescope_k${k}/${params.sample}_summary.txt"
+}
+
+process PROFILE_CHECK {
+    // Model fit and stability across k before the size is used (bin/check_genomescope.py)
+    container 'appgenomics/pytools:1.0'
+    publishDir "${params.outdir}/02_kmer_profile", mode: 'copy'
+
+    input:
+    path dirs
+
+    output:
+    path 'profile_check.json'
+
+    script:
+    def declared = params.genome_size ? "--genome_size ${params.genome_size}" : ''
+    """
+    check_genomescope.py profile_check.json $declared genomescope_k*/*_summary.txt
+    """
+
+    stub:
+    "echo '{\"stable\": true, \"flags\": []}' > profile_check.json"
 }

@@ -15,7 +15,7 @@ process HIFIASM {
 
     script:
     """
-    hifiasm --ont -t $task.cpus --telo-m ${params.telo_motif} -o ${params.sample} $reads
+    hifiasm --ont -t $task.cpus --telo-m ${params.telo_motif} ${params.hifiasm_args} -o ${params.sample} $reads
     awk '/^S/ {print ">"\$2; print \$3}' ${params.sample}.bp.p_ctg.gfa > hifiasm.fa
     """
 

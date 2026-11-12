@@ -1,0 +1,111 @@
+# Acceptance criteria for the frozen assembly.
+# These are project criteria informed by the Earth BioGenome Project (EBP) standards,
+# not a claim of EBP compliance: the EBP reference standard (6.C.Q40) also requires
+# chromosome-scale scaffolding, which a contig-level ONT-only assembly cannot reach.
+#
+# status values written by bin/compare_candidates.py:
+#   met | not met | qualified (not met, with a documented biological reason)
+#   estimated (met, but measured without independent data) | not assessed
+#
+# Thresholds marked "project" and the defaults of the review and telomere rules are
+# uncalibrated choices, to revisit with real data.
+#
+# Sources: EBP Report on Assembly Standards v7; EBP 2026 consolidated standards
+# (arXiv 2610.03075, seen only in summary: thresholds to confirm); DToL genome notes.
+
+criteria:
+  - id: contig_n50
+    label: Contig N50
+    metric: contig_n50_bp
+    op: ">="
+    value: 1000000
+    unit: bp
+    source: EBP v7 (6.C.Q40, "6")
+  - id: chromosome_assignment
+    label: Sequence assigned to chromosomes
+    metric: chromosome_assigned_pct
+    op: ">="
+    value: 90
+    unit: "%"
+    source: EBP v7 (6.C.Q40, "C")
+    note: Requires Hi-C or a genetic map; not available in this project.
+  - id: qv
+    label: Consensus quality (QV)
+    metric: qv
+    op: ">="
+    value: 40
+    source: EBP v7 (6.C.Q40, "Q40")
+    estimated: true
+    note: >-
+      Computed with Merqury from the same ONT reads used to build the assembly. It is
+      internally consistent with the reads, not independently validated, and potentially
+      biased by errors shared between reads and assembly.
+  - id: kmer_completeness
+    label: k-mer completeness
+    metric: kmer_completeness_pct
+    op: ">"
+    value: 90
+    unit: "%"
+    source: EBP v7
+    estimated: true
+    note: >-
+      A collapsed (haploid) assembly lacks the k-mers of the alternative alleles by
+      design, so values below 100 % are expected and scale with heterozygosity.
+  - id: busco_single
+    label: BUSCO complete, single copy
+    metric: busco_single_pct
+    op: ">"
+    value: 90
+    unit: "%"
+    source: EBP v7; DToL genome notes
+    exception: busco_low
+  - id: busco_duplicated
+    label: BUSCO complete, duplicated
+    metric: busco_duplicated_pct
+    op: "<"
+    value: 5
+    unit: "%"
+    source: DToL genome notes; EBP v7 allows exceptions for polyploid or incompletely rediploidised species
+    exception: busco_dup
+  - id: false_duplications
+    label: False duplications
+    metric: false_duplication_pct
+    op: "<"
+    value: 5
+    unit: "%"
+    source: EBP 2026 (to confirm)
+    note: >-
+      Not computed by the pipeline. Merqury's copy-number spectrum gives a qualitative view
+      (k-mers present once in the reads but twice in the assembly); it is reported as a
+      limitation until a validated estimate is implemented.
+  - id: telomeres
+    label: Expected chromosome ends with telomeric repeats
+    metric: telomere_end_pct
+    op: ">"
+    value: 50
+    unit: "%"
+    source: EBP 2026 (to confirm)
+    note: >-
+      Relative to 2 x the haploid chromosome number (--chromosomes); not assessed without
+      it. The repeat-count threshold per end window is uncalibrated.
+  - id: transcripts
+    label: Transcripts mappable to the assembly
+    metric: transcripts_mapped_pct
+    op: ">"
+    value: 90
+    unit: "%"
+    source: EBP 2026 (to confirm)
+    note: Requires RNA-seq; not available in this project.
+  - id: size
+    label: Assembly size against the k-mer estimate
+    metric: size_vs_estimate_pct
+    op: "<="
+    value: 10
+    unit: "% difference"
+    source: project
+  - id: contamination
+    label: Contigs left for contamination review
+    metric: contigs_for_review
+    op: "=="
+    value: 0
+    source: project

@@ -6,15 +6,17 @@
 
 import groovy.json.JsonSlurper
 
-include { BAM_TO_FASTQ; FILTER_READS; SUBSAMPLE; READ_STATS; NANOPLOT; KMC_HISTO; GENOMESCOPE } from './modules/reads'
+include { BAM_TO_FASTQ; FILTER_READS; SUBSAMPLE; READ_STATS; NANOPLOT; KMC_HISTO; GENOMESCOPE; PROFILE_CHECK } from './modules/reads'
 include { HIFIASM; FLYE; DORADO_ALIGN; SORT_BAM; DORADO_POLISH; PURGE_SPLIT; PURGE_MAP; PURGE_DUPS } from './modules/assembly'
-include { FCS_ADAPTOR; KRAKEN; KRAKEN_FILTER; MITO_REFERENCE; MITOHIFI; MITO_MAP; SPLIT_MITO; GFASTATS; MERYL_DB; MERQURY; INSPECTOR; TIDK; FREEZE } from './modules/finish'
-include { BUSCO as BUSCO_GENOME; BUSCO as BUSCO_PROTEOME } from './modules/finish'
-include { NUCLEAR_ONLY; REPEATMODELER; REPEATMASKER; GALBA; REPORT } from './modules/annotation'
+include { FCS_ADAPTOR; KRAKEN; CONTIG_DEPTH; CONTIG_REVIEW; MITO_REFERENCE; MITOHIFI; MITO_MAP; SPLIT_MITO; MITO_SELECT } from './modules/finish'
+include { GFASTATS; MERYL_DB; MERQURY; INSPECTOR; TIDK; SUMMARISE; COMPARE; DECISION; FREEZE; RELEASE_RECORD } from './modules/finish'
+include { GFASTATS as GFASTATS_DRAFT; MERQURY as MERQURY_DRAFT; SUMMARISE as SUMMARISE_DRAFT } from './modules/finish'
+include { BUSCO as BUSCO_GENOME; BUSCO as BUSCO_DRAFT; BUSCO as BUSCO_PROTEOME } from './modules/finish'
+include { NUCLEAR_ONLY; REPEATMODELER; REPEATMASKER; GALBA; GENE_QC; OMARK; BUSCO_GAP; RESULTS_TREE; PACKAGE; REPORT_INPUTS; REPORT } from './modules/annotation'
 
 def stages() {
-    ['reads_qc', 'kmer', 'assembly', 'polish', 'purge', 'decontam', 'mito', 'evaluate', 'freeze',
-     'repeats', 'genes', 'report']
+    ['reads_qc', 'kmer', 'assembly', 'polish', 'purge', 'mito', 'decontam', 'evaluate', 'freeze',
+     'repeats', 'genes', 'package', 'report']
 }
 
 // True if the stage is at or before --until
@@ -41,6 +43,35 @@ def sha256(path) {
     md.digest().encodeHex().toString()
 }
 
+// params.json, software.tsv (containers declared in the modules) and run.json
+// (pipeline revision, Kraken2 database), staged into the release record
+def provenance() {
+    def dir = file("${workflow.workDir}/provenance")
+    dir.mkdirs()
+    dir.resolve('params.json').text = groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(params))
+    def rows = ['process\tcontainer']
+    file("${projectDir}/modules").listFiles().sort().each { f ->
+        def proc = null
+        f.eachLine { line ->
+            def p = line =~ /^process (\w+)/
+            if (p) proc = p[0][1]
+            def c = line =~ /container '([^']+)'/
+            if (c && proc) rows << "${proc}\t${c[0][1]}"
+        }
+    }
+    dir.resolve('software.tsv').text = rows.join('\n') + '\n'
+    def git = { args -> try { "git -C ${projectDir} ${args}".execute().text.trim() } catch (e) { '' } }
+    def kdb = params.kraken_db ? file(params.kraken_db) : null
+    def run = [pipeline_revision: git('rev-parse HEAD') ?: null,
+               pipeline_uncommitted_changes: git('status --porcelain') ? true : false,
+               nextflow_version: nextflow.version.toString(), run_name: workflow.runName,
+               kraken_db: kdb ? [name: kdb.name, hash_k2d_bytes: kdb.resolve('hash.k2d').size(),
+                                 hash_k2d_modified: new Date(kdb.resolve('hash.k2d').lastModified()).format('yyyy-MM-dd')] : null,
+               busco_lineage: params.busco_lineage]
+    dir.resolve('run.json').text = groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(run))
+    Channel.of([dir.resolve('params.json'), dir.resolve('software.tsv'), dir.resolve('run.json')])
+}
+
 // Reads -> frozen assembly + manifest.json
 workflow ASSEMBLY {
     take:
@@ -54,12 +85,17 @@ workflow ASSEMBLY {
     BAM_TO_FASTQ(bam)
     FILTER_READS(BAM_TO_FASTQ.out.fastq)
     reads = FILTER_READS.out
-    READ_STATS(BAM_TO_FASTQ.out.fastq.mix(FILTER_READS.out).collect())
     NANOPLOT(reads)
 
     // kmer
-    KMC_HISTO(gate(reads, 'kmer'))
+    // at two k values: the size is only used if the model fits and is stable
+    KMC_HISTO(gate(reads, 'kmer'), [params.kmer, params.kmer_check])
     GENOMESCOPE(KMC_HISTO.out)
+    PROFILE_CHECK(GENOMESCOPE.out.collect())
+    PROFILE_CHECK.out.subscribe { json ->
+        def check = new JsonSlurper().parse(json.toFile())
+        check.flags.each { log.warn "Genome profile: ${it}" }
+    }
 
     // assembly
     asm_reads = gate(reads, 'assembly')
@@ -67,6 +103,8 @@ workflow ASSEMBLY {
         SUBSAMPLE(asm_reads, bases(params.genome_size) * params.target_cov)
         asm_reads = SUBSAMPLE.out
     }
+    // statistics of the raw, filtered and (if subsampled) assembly reads
+    READ_STATS(BAM_TO_FASTQ.out.fastq.mix(FILTER_READS.out).mix(params.genome_size ? SUBSAMPLE.out : Channel.empty()).collect())
     HIFIASM(asm_reads.filter { 'hifiasm' in asms })
     FLYE(asm_reads.filter { 'flye' in asms })
     drafts = HIFIASM.out.fasta.mix(FLYE.out.fasta)
@@ -90,40 +128,89 @@ workflow ASSEMBLY {
         purged = PURGE_DUPS.out.fasta
     }
 
-    // decontam
-    FCS_ADAPTOR(gate(purged, 'decontam'))
-    KRAKEN(FCS_ADAPTOR.out.fasta, params.kraken_db ? file(params.kraken_db, checkIfExists: true) : [])
-    KRAKEN_FILTER(KRAKEN.out)
-
-    // mito
+    // mito: adaptors are trimmed first; the mitochondrial contigs are then separated, so that
+    // their high read depth cannot make the contamination review remove them
+    FCS_ADAPTOR(gate(purged, 'mito'))
     MITO_REFERENCE(gate(Channel.of(params.mito_species), 'mito'))
-    MITOHIFI(gate(KRAKEN_FILTER.out.fasta, 'mito'), MITO_REFERENCE.out.first())
+    MITOHIFI(FCS_ADAPTOR.out.fasta, MITO_REFERENCE.out.first())
     SPLIT_MITO(MITOHIFI.out.mito)
     MITO_MAP(MITOHIFI.out.genbank)
-    candidates = SPLIT_MITO.out.split              // tuple(name, nuclear, mitogenome)
 
-    // evaluate
-    nuclear = gate(candidates, 'evaluate').map { name, nuc, mito -> tuple(name, nuc) }
+    // decontam: taxonomy, GC and depth reviewed per nuclear contig
+    to_review = gate(SPLIT_MITO.out.nuclear, 'decontam')
+    KRAKEN(to_review, params.kraken_db ? file(params.kraken_db, checkIfExists: true) : [])
+    CONTIG_DEPTH(to_review, reads)
+    CONTIG_REVIEW(KRAKEN.out.join(CONTIG_DEPTH.out))
+
+    // evaluate the reviewed nuclear sequences of each candidate
+    nuclear = gate(CONTIG_REVIEW.out.fasta, 'evaluate')
     GFASTATS(nuclear)
     BUSCO_GENOME(nuclear, 'genome', busco_dl)
     MERYL_DB(gate(reads, 'evaluate'))
     MERQURY(nuclear, MERYL_DB.out)
     INSPECTOR(nuclear, reads)
     TIDK(nuclear)
+    evidence = GFASTATS.out.join(BUSCO_GENOME.out.json).join(MERQURY.out).join(INSPECTOR.out.summary)
+        .join(TIDK.out).join(CONTIG_REVIEW.out.table).join(BUSCO_GENOME.out.table)
+        .map { it -> tuple(it[0], it[1..-1].flatten()) }
+    SUMMARISE(evidence, PROFILE_CHECK.out)
 
-    // freeze: only the candidate chosen with --freeze. The mitogenome is the sample's:
-    // taken from any candidate that assembled it (empty file if none did).
-    mitogenome = candidates.map { name, nuc, mito -> mito }.collect()
-        .map { mitos -> mitos.find { it.size() > 0 } ?: mitos[0] }
-    // A candidate can only be frozen once all its assessments have finished
-    evaluated = GFASTATS.out.join(BUSCO_GENOME.out).join(MERQURY.out).join(INSPECTOR.out.summary).join(TIDK.out)
-        .map { it[0] }
-    chosen = gate(candidates, 'freeze').join(evaluated).filter { it[0] == params.freeze }
-        .map { name, nuc, mito -> tuple(name, nuc) }
-    FREEZE(chosen, mitogenome)
+    // polishing check: each polished draft before and after polishing, at the same point
+    // (before purging, mitogenome separation and contamination review). Merqury uses the
+    // same reads as the polishing, so the QV gain is indicative only.
+    polish_check = gate(to_polish.yes.map { name, fasta -> tuple("${name}_unpolished".toString(), fasta) }
+        .mix(DORADO_POLISH.out.map { name, fasta -> tuple("${name}_polished".toString(), fasta) }), 'evaluate')
+    GFASTATS_DRAFT(polish_check)
+    BUSCO_DRAFT(polish_check, 'genome', busco_dl)
+    MERQURY_DRAFT(polish_check, MERYL_DB.out)
+    SUMMARISE_DRAFT(GFASTATS_DRAFT.out.join(BUSCO_DRAFT.out.json).join(MERQURY_DRAFT.out)
+        .map { it -> tuple(it[0], it[1..-1].flatten()) }, PROFILE_CHECK.out)
+
+    COMPARE(SUMMARISE.out.mix(SUMMARISE_DRAFT.out).collect(), file("${projectDir}/conf/criteria.yaml"))
+
+    // freeze: only the candidate chosen with --freeze, after the comparison, with a reason
+    reference = MITO_REFERENCE.out.first().map { fa, gb -> fa.baseName }
+    if (params.freeze && upto('freeze')) {
+        DECISION(COMPARE.out.json, params.freeze)
+        MITO_SELECT(SPLIT_MITO.out.mito.map { n, f, st -> [f, st] }.flatten().collect(),
+                    SPLIT_MITO.out.mito.map { it[0] }.toList(), params.freeze, reference)
+        chosen = CONTIG_REVIEW.out.fasta.filter { it[0] == params.freeze }
+        FREEZE(chosen, MITO_SELECT.out.fasta)
+        evidence_files = evidence.filter { it[0] == params.freeze }.map { it[1] }.flatten()
+            .mix(SUMMARISE.out, SUMMARISE_DRAFT.out, COMPARE.out.json, PROFILE_CHECK.out,
+                 BAM_TO_FASTQ.out.read_groups, BAM_TO_FASTQ.out.sha256,
+                 Channel.of(file("${projectDir}/conf/criteria.yaml")))
+            .collect()
+        RELEASE_RECORD(FREEZE.out, DECISION.out, MITO_SELECT.out.choice, evidence_files, provenance())
+        frozen = RELEASE_RECORD.out.fasta
+        release = RELEASE_RECORD.out.evidence
+        mito_choice = MITO_SELECT.out.choice.map { ['06_mito/mito_choice.json', it] }
+    }
+    else {
+        frozen = Channel.empty()
+        release = Channel.empty()
+        mito_choice = Channel.empty()
+    }
+
+    // outputs read by the package and report stages, as [path in the results tree, file]
+    def at = { dir, f -> ["${dir}/${f.name}".toString(), f] }
+    report_files = READ_STATS.out.map { at('01_reads_qc', it) }
+        .mix(GENOMESCOPE.out.map { at('02_kmer_profile', it) },
+             PROFILE_CHECK.out.map { at('02_kmer_profile', it) },
+             COMPARE.out.json.map { at('08_evaluate', it) },
+             FCS_ADAPTOR.out.report.map { n, f -> at('07_decontam', f) },
+             CONTIG_REVIEW.out.table.map { n, f -> at('07_decontam', f) },
+             CONTIG_REVIEW.out.png.map { n, f -> at('07_decontam', f) },
+             MITO_MAP.out.map { n, f -> at("06_mito/${n}", f) },
+             MITOHIFI.out.genbank.map { n, f -> at("06_mito/${n}/mitohifi", f) },
+             MERQURY.out.flatMap { n, files -> (files instanceof List ? files : [files])
+                 .findAll { it.name.endsWith('.png') }.collect { at("08_evaluate/${n}/merqury", it) } },
+             mito_choice)
 
     emit:
-    frozen = FREEZE.out.fasta
+    frozen = frozen
+    evidence = release
+    report_files = report_files
 }
 
 workflow {
@@ -133,6 +220,12 @@ workflow {
         error "Provide exactly one entry point: --reads_bam or --manifest"
     if (params.freeze && !(params.freeze in params.assemblers.tokenize(',')))
         error "--freeze '${params.freeze}' is not among --assemblers '${params.assemblers}'"
+    if (!(params.from in ['repeats', 'report']))
+        error "Invalid --from '${params.from}': repeats | report"
+    if (params.from == 'report' && !params.manifest)
+        error "--from report needs --manifest"
+    if (params.freeze && !params.freeze_reason)
+        error "--freeze requires --freeze_reason \"<why this candidate is accepted>\""
     if (params.annotate && !params.proteins)
         error "--annotate requires --proteins"
 
@@ -153,19 +246,19 @@ workflow {
             error "Checksum mismatch: ${assembly} is not the assembly recorded in the manifest"
         log.info "Frozen assembly: ${assembly} (${manifest.sample} v${manifest.version}, ${manifest.assembler})"
         frozen = Channel.fromPath(assembly)
+        def ev = mf.parent.resolve(manifest.evidence ?: 'evidence')
+        evidence = ev.exists() ? Channel.value(ev) : Channel.empty()     // absent in hand-written manifests
         sample = manifest.sample ?: params.sample
         mito_id = manifest.mito_id
+        report_files = Channel.empty()       // assembly results come from the existing output folder
     }
     else {
         if (upto('decontam') && !params.kraken_db)
             error "--kraken_db is required from the 'decontam' stage onwards"
-        // With these options Nextflow wraps each task in a bash script inside the container,
-        // and the FCS-adaptor image (distroless) has no bash
-        if (upto('decontam') && session.statsEnabled)
-            error "-with-trace, -with-report and -with-timeline cannot be used up to the 'decontam' stage: " +
-                  "the FCS-adaptor container has no bash"
         ASSEMBLY(Channel.value(file(params.reads_bam, checkIfExists: true)))
         frozen = ASSEMBLY.out.frozen
+        evidence = ASSEMBLY.out.evidence
+        report_files = ASSEMBLY.out.report_files
         sample = params.sample
         mito_id = 'MT'
         if (upto('freeze') && !params.freeze)
@@ -173,30 +266,58 @@ workflow {
                      "then relaunch with -resume --freeze <${params.assemblers.replace(',', '|')}>"
     }
 
-    // repeats, on the nuclear sequences only
-    nuclear = gate(frozen, 'repeats')
+    // repeats, on the nuclear sequences only (skipped with --from report: results already exist)
+    nuclear = params.from == 'report' ? Channel.empty() : gate(frozen, 'repeats')
     if (mito_id) {
         NUCLEAR_ONLY(nuclear, mito_id)
         nuclear = NUCLEAR_ONLY.out
     }
     REPEATMODELER(nuclear)
     REPEATMASKER(REPEATMODELER.out.families, sample)
-    last = REPEATMASKER.out.table
+    def at = { dir, f -> ["${dir}/${f.name}".toString(), f] }
+    report_files = report_files.mix(
+        REPEATMASKER.out.masked.map { at('10_repeats', it) }, REPEATMASKER.out.table.map { at('10_repeats', it) },
+        REPEATMASKER.out.gff.map { at('10_repeats', it) }, REPEATMASKER.out.divsum.map { at('10_repeats', it) },
+        REPEATMODELER.out.families.map { fa, fam -> at('10_repeats', fam) })
 
     // genes (conditional)
-    if (params.annotate) {
-        GALBA(gate(REPEATMASKER.out.masked, 'genes'), file(params.proteins, checkIfExists: true), sample)
+    if (params.annotate && params.from != 'report') {
+        proteins = file(params.proteins, checkIfExists: true)
+        GALBA(gate(REPEATMASKER.out.masked, 'genes'), proteins, sample)
         BUSCO_PROTEOME(GALBA.out.proteins.map { tuple('proteome', it) }, 'proteins',
                        params.busco_downloads ? file(params.busco_downloads, checkIfExists: true) : [])
-        last = BUSCO_PROTEOME.out
+        GENE_QC(GALBA.out.gtf, GALBA.out.proteins, GALBA.out.cds, proteins)
+        omark = Channel.empty()
+        if (params.omamer_db) {
+            OMARK(GALBA.out.proteins, GENE_QC.out.isoforms, file(params.omamer_db, checkIfExists: true))
+            omark = OMARK.out
+        }
+        else
+            log.info "OMArk not run: no --omamer_db (reported as not assessed)"
+        BUSCO_GAP(evidence.map { it.resolve('full_table.tsv') }.filter { it.exists() },
+                  BUSCO_PROTEOME.out.table.map { it[1] })
+        report_files = report_files.mix(
+            GALBA.out.gtf.map { at('11_genes/galba', it) }, GALBA.out.proteins.map { at('11_genes/galba', it) },
+            GALBA.out.cds.map { at('11_genes/galba', it) }, GENE_QC.out.stats.map { at('11_genes', it) },
+            GENE_QC.out.provenance.map { at('11_genes', it) },
+            BUSCO_PROTEOME.out.json.map { n, f -> at('11_genes/busco_proteome', f) },
+            BUSCO_GAP.out.map { at('11_genes', it) }, omark.map { at('11_genes', it) })
     }
 
-    // report: not rendered while report.qmd is still the template with example data,
-    // so that a run never publishes a document that does not describe the sample
-    if (file("${projectDir}/report/report.qmd").text.contains('Template with example data')) {
-        if (upto('report'))
-            log.warn "Stage 'report' skipped: report/report.qmd is still the example template"
+    // package and report, from the release folder and the published results
+    release_dir = params.manifest ? Channel.value(file(params.manifest).toAbsolutePath().parent)
+                                  : evidence.map { it.parent }
+    // results tree: this run's outputs by channel (it waits for all of them), plus an earlier
+    // output folder for what this run did not produce (e.g. assembly results with --manifest).
+    // Runs only once there is a release to package.
+    if (upto('package')) {
+        def base = file(params.outdir).toAbsolutePath()
+        entries = report_files.toList().map { [it] }.combine(release_dir.first()).map { l, r -> l }
+        RESULTS_TREE(entries.map { l -> l.collect { it[1] } }, entries.map { l -> l.collect { it[0] } },
+                     base.exists() ? base : [])
+        PACKAGE(release_dir, RESULTS_TREE.out)
+        REPORT_INPUTS(file("${projectDir}/report"), gate(release_dir, 'report'), RESULTS_TREE.out,
+                      params.trees ? file(params.trees, checkIfExists: true) : [], PACKAGE.out.inventory)
+        REPORT(REPORT_INPUTS.out.build)
     }
-    else
-        REPORT(file("${projectDir}/report"), outdir, gate(last, 'report').collect())
 }
