@@ -15,3 +15,9 @@ report/*.html
 report/*.docx
 report/*_files/
 .quarto/
+
+# Report build products (template)
+report/build/
+report/example/results.json
+
+__pycache__/

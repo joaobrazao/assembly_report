@@ -1,8 +1,8 @@
 # Fish genome assembly and report
 
 Nextflow pipeline for the de novo assembly of a fish genome from Oxford
-Nanopore reads (R10.4.1, SUP basecalling), its quality assessment, annotation
-and a client report.
+Nanopore reads (R10.4.1, SUP basecalling), its quality assessment, annotation,
+client delivery and report.
 
 ## Layout
 
@@ -11,156 +11,131 @@ and a client report.
 | `main.nf` | Workflow logic, entry points and stop points |
 | `nextflow.config` | Parameters, resources, container engine |
 | `modules/` | Processes, grouped by stage (`reads`, `assembly`, `finish`, `annotation`) |
-| `bin/plot_mitogenome.py` | Circular map of the mitogenome from the MitoHiFi GenBank (pyCirclize) |
-| `containers/pycirclize/` | Dockerfile for the map image; pyCirclize has no biocontainer |
-| `report/report.qmd` | Quarto report (HTML and Word output); currently a template with example data |
-| `report/make_example_figures.py` | Simulated figures for the template (`report/figures/`) |
-| `results/` | Outputs, one directory per stage (not versioned) |
+| `bin/` | Python scripts run inside `appgenomics/pytools` (QC summaries, decision, manifest, report inputs, package) |
+| `conf/criteria.yaml` | Acceptance criteria, each with its source (EBP, DToL or project) |
+| `containers/pytools/` | Image for the scripts in `bin/` (pyCirclize, PyYAML) |
+| `containers/fcs-adaptor/` | `ncbi/fcs-adaptor` with a `/bin/bash` (busybox), which Nextflow needs |
+| `report/report.qmd` | Report skeleton; sample-specific sections are generated into `_generated/` |
+| `report/example/` | Simulated results model for the template; `report/render.sh` renders it |
+| `tests/` | Builder of the synthetic test set |
 
 ## Stages
 
-The pipeline has three functional groups. `--until <stage>` stops after any stage.
+`--until <stage>` stops after any stage.
 
 | Group | Stage | Tools | Output |
 |---|---|---|---|
 | Assembly | `reads_qc` | samtools, chopper, seqkit, NanoPlot | `01_reads_qc` |
-| | `kmer` | KMC, GenomeScope2 | `02_kmer_profile` |
+| | `kmer` | KMC, GenomeScope2 at k = 21 and 31, fit/stability check | `02_kmer_profile` |
 | | `assembly` | hifiasm `--ont`, Flye `--nano-hq` (Filtlong if `--genome_size`) | `03_assembly` |
 | | `polish` | dorado aligner + polish (Flye; hifiasm with `--polish_hifiasm`) | `04_polish` |
 | | `purge` | purge_dups (only with `--purge`) | `05_purge` |
-| | `decontam` | FCS-adaptor, Kraken2 + KrakenTools | `06_decontam` |
-| | `mito` | MitoHiFi (contig mode), reference fetched from NCBI; pyCirclize map | `07_mito` |
-| | `evaluate` | gfastats, BUSCO, Merqury, Inspector, tidk | `08_evaluate` |
-| | `freeze` | seqkit; writes `manifest.json` | `09_freeze` |
+| | `mito` | FCS-adaptor, MitoHiFi (contig mode), NUMT-aware split, pyCirclize map | `06_mito` |
+| | `decontam` | Kraken2 + read depth + GC, per-contig review | `07_decontam` |
+| | `evaluate` | gfastats, BUSCO, Merqury, Inspector, tidk; polishing check; candidate comparison | `08_evaluate` |
+| | `freeze` | decision record, mitogenome selection, release record | `09_freeze` |
 | Annotation | `repeats` | RepeatModeler2, RepeatMasker | `10_repeats` |
-| | `genes` | GALBA, BUSCO (only with `--annotate`) | `11_genes` |
-| Delivery | `report` | Quarto | `12_report` |
+| | `genes` | GALBA, BUSCO, gene-model checks, OMArk (with `--omamer_db`) | `11_genes` |
+| Delivery | `package` | compressed files, inventory with checksums | `13_delivery` |
+| | `report` | results model, generated sections, Quarto | `12_report` |
 
 ## Usage
 
-### 0. Build the local image (once)
+### 0. Build the local images (once)
 
 ```bash
-docker build -t appgenomics/pycirclize:1.10.1 containers/pycirclize
+docker build -t appgenomics/pytools:1.0 containers/pytools
+docker build -t appgenomics/fcs-adaptor:0.5.5 containers/fcs-adaptor
 ```
 
-### 1. Assembly group, up to the evaluation
-
-Both assemblers are carried as candidates up to `evaluate`, where the run stops.
+### 1. Assembly group, up to the comparison
 
 ```bash
 nextflow run main.nf --reads_bam data/reads.bam --until kmer          # genome size first
 nextflow run main.nf -resume --reads_bam data/reads.bam \
-    --genome_size 800m --kraken_db /path/to/k2_pluspf_16gb
+    --genome_size 800m --chromosomes 24 --kraken_db /path/to/k2_pluspf_16gb
 ```
+
+Check `02_kmer_profile/profile_check.json` before trusting `--genome_size`, and
+read `08_evaluate/comparison.tsv`, which compares the candidates against
+`conf/criteria.yaml` and shows each polished draft before and after polishing.
 
 ### 2. Freeze the chosen candidate
 
-After comparing `results/08_evaluate/{hifiasm,flye}`:
-
 ```bash
 nextflow run main.nf -resume --reads_bam data/reads.bam \
-    --genome_size 800m --kraken_db /path/to/k2_pluspf_16gb \
-    --freeze flye --species "Genus species" --until freeze
+    --genome_size 800m --chromosomes 24 --kraken_db /path/to/k2_pluspf_16gb \
+    --freeze hifiasm --freeze_reason "More contiguous, higher estimated QV" \
+    --species "Genus species" --until freeze
 ```
 
-This writes `results/09_freeze/<sample>.v<version>.fa`, its checksum, the table
-of original and final contig names, and `manifest.json`. A candidate is frozen
-only after all its assessments have finished. Without `--until freeze` the run
-continues into the annotation group.
+`--freeze_reason` is required. `--busco_dup_exception "<reason>"` (or
+`--busco_low_exception`) records a documented biological reason when a BUSCO
+criterion is not met, for example a lineage with a recent genome duplication.
+`09_freeze/` then holds the assembly, its checksum, the contig-name table,
+`decision.json`, `manifest.json` and `evidence/` (summaries, criteria,
+parameters, container list). Paths are relative, so the folder can be moved.
 
-### 3. Annotation and report, from a frozen assembly
+### 3. Annotation, package and report, from a frozen assembly
 
 ```bash
-nextflow run main.nf --manifest results/09_freeze/manifest.json
 nextflow run main.nf --manifest results/09_freeze/manifest.json \
-    --annotate --proteins /path/to/Vertebrata.fa
+    --annotate --proteins /path/to/Vertebrata.fa --proteins_source "OrthoDB v12 Vertebrata" \
+    --omamer_db /path/to/LUCA.h5 --client "Client name" [--trees /path/to/nwk_folder]
+nextflow run main.nf --manifest results/09_freeze/manifest.json --from report   # report only
 ```
 
-Paths in the manifest are relative to its own directory, so `09_freeze` can be
-moved or delivered as is. On reopening, the assembly checksum is verified and
-the sample name is taken from the manifest.
+On reopening, the assembly checksum is verified and the sample name comes from
+the manifest. A hand-written manifest needs at least `assembly`; `sha256`,
+`sample`, `version`, `mito_id` and `evidence` are used if present.
 
-An assembly frozen outside the pipeline can be used by writing the manifest by
-hand. Fields read: `assembly` (required), `sample`, `version`, `assembler`,
-`sha256` (verified if present) and `mito_id` (name of the mitochondrial
-sequence, excluded from repeat and gene annotation).
-
-### Other options
-
-- `--assemblers hifiasm` runs a single assembler.
-- `--purge` adds purge_dups; decide from BUSCO duplicates and the Merqury spectrum.
-- `--mito_species` sets the species whose mitogenome MitoHiFi uses as reference
-  (default *Danio rerio*; replace with the closest relative).
-- `--kraken_confidence` (default 0.2) is the fraction of a contig's k-mers that
-  must support a Kraken2 call. Review `06_decontam/*.kreport` and `*.removed.fa`.
-- `--busco_lineage` (default `actinopterygii_odb12.2`).
-- `--busco_downloads` points to pre-downloaded BUSCO data and runs offline.
-- `--cpus`, `--memory` size the heavy processes (default 16 and 20 GB).
-- `-profile apptainer` uses Apptainer instead of Docker.
-
-## Closing the assembly
-
-Proposed acceptance criteria before `--freeze` (after EBP):
-
-- total size within about 10 % of the GenomeScope estimate;
-- contig N50 above 1 Mb;
-- BUSCO complete above 90-95 %, duplicated below about 5 %;
-- QV above 40;
-- species confirmed by COI (BOLD/NCBI) from the mitogenome in `07_mito`.
-
-## Behaviour to know
-
-- **Mitogenome**: hifiasm often leaves the mitogenome out. A candidate without a
-  mitochondrial contig continues with an empty mitogenome; any other MitoHiFi
-  failure stops the run. At freeze, the mitogenome of any candidate that
-  assembled it is used. If none did, the frozen assembly has no `MT` and the
-  manifest records `null`. `MT` is excluded from repeat and gene annotation.
-- **Trace options**: `-with-trace`, `-with-report` and `-with-timeline` are
-  refused up to the `decontam` stage, because they require bash inside the
-  FCS-adaptor container, which has none.
-- **Contamination**: with `--kraken_confidence 0` every long contig is classified
-  from chance k-mer matches and the whole assembly is removed.
-- **Polishing**: `dorado polish` downloads its model at run time and needs the
-  basecaller model in the BAM `@RG` header.
-- **Report**: the `report` stage is skipped while `report/report.qmd` is the
-  template with example data. The Quarto image has no R or Python; code chunks
-  will need another image.
-
-## Decisions
+## Decisions and rules
 
 - **Deliverable**: collapsed primary assembly (haploid representation). The
-  hifiasm haplotypes are supplementary, partially phased and unpolished.
-- **Coverage**: subsampled to `--target_cov` (60x), favouring the longest reads.
-- **Contamination**: Kraken2 with a 16 GB database instead of FCS-GX, which
-  needs 512 GiB of RAM. Only contigs classified as Bacteria, Archaea or Viruses
-  are removed.
-- **Annotation**: only if genome BUSCO exceeds about 90 % and contig N50 is in
-  the megabase range. No RNA-seq is available, so it is protein-based.
+  hifiasm haplotypes are not delivered: they are partially phased and are not
+  screened for adaptors or contamination.
+- **Criteria**: project criteria informed by EBP v7 and DToL genome notes, in
+  `conf/criteria.yaml`; not a claim of EBP compliance (the reference standard
+  needs chromosome-scale scaffolding). QV and k-mer completeness are marked
+  *estimated*: they come from the same reads that built the assembly. The
+  EBP-style notation carries an asterisk for that reason.
+- **Mitogenome**: separated before the contamination review, so its high depth
+  cannot get it removed. A MitoHiFi hit is mitochondrial when the reference
+  covers ≥ 80 % of it (`--mito_min_cover`), whatever its length (concatemers);
+  partly covered contigs stay nuclear and are flagged as possible NUMT carriers.
+  The sample's mitogenome is the frozen candidate's if complete, otherwise the
+  best among candidates; the choice and the reference accession are recorded.
+- **Contamination**: a contig is removed only when a non-eukaryotic Kraken2
+  classification is supported by atypical GC (> 5 points) or depth (< 0.25× or
+  > 4× the typical); otherwise it is kept and flagged for review. Eukaryotic
+  contamination is not detected. FCS-GX (512 GiB RAM) is an optional external
+  check, not run by the pipeline.
+- **Telomeres**: completeness is relative to the expected chromosome ends
+  (`--chromosomes`, haploid number); without it, not assessed.
+- **Report**: every sample-specific statement comes from `results.json`;
+  missing values appear as "not assessed". Phylogeny appears only with `--trees`.
 
 ## Status
 
-- Assembly group (`reads_qc` to `freeze`): run end to end with Docker on a
-  synthetic set (600 kb diploid genome, zebrafish mitogenome, phage lambda as
-  contaminant, Kraken2 viral database, BUSCO `eukaryota_odb12`).
-- Annotation group (`repeats`, `genes`, `report`): run end to end from a
-  hand-written manifest on a 5 Mb region of zebrafish chromosome 25
-  (138 repeat families, 32 % masked, 229 genes predicted by GALBA).
-- Not tested: real ONT data, a genome of realistic size, the `apptainer`
-  profile, and `purge_dups` actually removing haplotigs.
-- Not yet implemented: BlobToolKit plot, Helixer, eggNOG-mapper, OMArk, and
-  the tables and figures of the report.
-- Not yet implemented: assembling the delivery package (compressed files,
-  haplotypes as FASTA, file inventory) and recording the acceptance decision.
+- Last verified end to end on the synthetic set before this revision. The
+  current revision (review corrections) has only been syntax-checked: it has
+  not been run, in stub mode or with tools.
+- Known open issues: `dorado polish` failed in the last synthetic run (cause
+  not investigated); the `appgenomics/fcs-adaptor` image is untested.
+- Thresholds (GenomeScope fit 90 %, size 10 %, GC 5 points, depth ratio 0.25,
+  mito cover 0.8, telomere repeats 25 per window) are uncalibrated.
+- False duplications are not computed (Merqury spectrum shown for inspection).
+- Not tested: real ONT data, a realistic genome size, Apptainer.
+
+## Deferred, with reasons
+
+- **LRGE** (genome size from read overlaps): cross-check if GenomeScope is unstable; not yet verified.
+- **Helixer / Tiberius**: benchmark against GALBA on real data, not merged by default.
+- **Earl Grey / TEtrimmer**: only if repeat evolution is a client objective.
+- **IQ-TREE 3**: recommended for the user-built trees supplied with `--trees`.
+- **Functional annotation** (e.g. eggNOG-mapper): not implemented; reported as not assessed.
 
 ## Resources
 
 - Local (WSL): 20 threads, 25 GB RAM, RTX 5070 Ti 16 GB.
-- Server (SSH): 62 GB RAM. Whether it suffices for assembly depends on the
-  genome size from the `kmer` stage.
-
-## Known limitations
-
-- Contig-level assembly: no Hi-C data.
-- QV is estimated from the same ONT reads and is not independent.
-- Annotation, if produced, has no transcript evidence.
+- Server (SSH): 62 GB RAM. Memory and run time on a real fish genome are untested.
