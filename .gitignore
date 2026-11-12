@@ -1,0 +1,17 @@
+# Sequencing data and analysis outputs are kept out of version control
+data/
+results/
+
+# Nextflow
+work/
+.nextflow/
+.nextflow.log*
+
+# Container image cache (Apptainer)
+*.sif
+
+# Rendered report
+report/*.html
+report/*.docx
+report/*_files/
+.quarto/
