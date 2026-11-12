@@ -1,0 +1,98 @@
+/* AppGenomics report style (HTML output). Brand colours sampled from the logo. */
+:root {
+  --ag-navy: #063371;
+  --ag-teal: #0b94aa;
+  --ag-green: #6ca80b;
+  --ag-tint: #eef7f9;        /* teal wash for hover and table headers */
+  --ag-rule: #d5e6ea;
+  --ag-text: #1f2a37;
+  --ag-muted: #5b6672;
+  --ag-gradient: linear-gradient(100deg, var(--ag-navy) 0%, #0a6c97 55%, var(--ag-teal) 100%);
+}
+
+body { color: var(--ag-text); }
+
+/* --- Brand strip above the title --------------------------------------------- */
+.ag-brand {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 0.9rem 2.5rem; background: #fff;
+}
+.ag-brand img { height: 76px; }
+.ag-brand span {
+  font-size: 0.8rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--ag-muted);
+}
+.ag-stripe { height: 5px; background: linear-gradient(90deg, var(--ag-green), var(--ag-teal) 45%, var(--ag-navy)); }
+
+/* --- Title banner ----------------------------------------------------------------- */
+.quarto-title-banner {
+  background: var(--ag-gradient); color: #fff;
+  padding: 3.2rem 0 2.6rem; margin-bottom: 2.5rem;
+  box-shadow: 0 6px 18px rgba(6, 51, 113, 0.18);
+}
+.quarto-title-banner h1.title { font-size: 2.7rem; font-weight: 700; letter-spacing: -0.01em; margin-bottom: 0.4rem; }
+.quarto-title-banner .subtitle { font-size: 1.25rem; font-weight: 400; opacity: 0.92; }
+.quarto-title-banner .quarto-title::after {     /* short accent rule under the title */
+  content: ""; display: block; width: 72px; height: 4px; margin-top: 1.3rem;
+  background: var(--ag-green); border-radius: 2px;
+}
+.quarto-title-meta { border-bottom: 1px solid var(--ag-rule); padding-bottom: 1rem; }
+.quarto-title-meta-heading { color: var(--ag-teal); font-size: 0.72rem; letter-spacing: 0.12em; }
+
+/* --- Sections ---------------------------------------------------------------------- */
+main section.level1 { margin-top: 4.5rem; }
+main section.level1 > h1 {
+  color: var(--ag-navy); font-size: 1.75rem; font-weight: 700;
+  padding: 0.15rem 0 0.15rem 0.9rem; margin-bottom: 1.4rem;
+  border-left: 6px solid var(--ag-teal); border-bottom: none;
+}
+main section.level2 { margin-top: 2.6rem; }
+main section.level2 > h2 {
+  color: var(--ag-teal); font-size: 1.25rem; font-weight: 600;
+  border-bottom: 1px solid var(--ag-rule); padding-bottom: 0.35rem; margin-bottom: 1rem;
+}
+.header-section-number { color: var(--ag-teal); font-weight: 600; margin-right: 0.35rem; }
+
+/* --- Text --------------------------------------------------------------------------- */
+main p, main li { text-align: justify; hyphens: auto; line-height: 1.65; }
+main a { color: var(--ag-teal); text-decoration-color: var(--ag-rule); }
+main a:hover { color: var(--ag-navy); text-decoration-color: var(--ag-navy); }
+code { color: var(--ag-navy); background: var(--ag-tint); }
+
+/* --- Tables: tinted header, row highlight on hover ----------------------------- */
+main table { margin: 0.6rem 0 0.4rem; font-size: 0.93rem; border-top: 2px solid var(--ag-navy); border-bottom: 2px solid var(--ag-navy); }
+main table > thead > tr > th {
+  background-color: var(--ag-tint) !important; box-shadow: none; color: var(--ag-navy); font-weight: 600;
+  border-bottom: 1px solid var(--ag-teal);
+}
+main table td, main table th { padding: 0.45rem 0.8rem; }
+main table td:first-child, main table th:first-child { text-align: left !important; }
+main table > tbody > tr > td { background-color: transparent; box-shadow: none; }
+main table tbody tr { transition: background-color 0.12s ease; }
+main table tbody tr:hover { background: var(--ag-tint); box-shadow: inset 4px 0 0 var(--ag-teal); }
+.table-caption, caption, figcaption { color: var(--ag-muted); font-size: 0.88rem; text-align: left; }
+caption { caption-side: top; padding-bottom: 0.5rem; }
+
+/* --- Figures: framed, lift on hover -------------------------------------------- */
+main figure.quarto-float-fig {
+  border: 1px solid var(--ag-rule); border-radius: 8px; padding: 1.1rem 1.1rem 0.6rem; background: #fff;
+  transition: box-shadow 0.15s ease, border-color 0.15s ease;
+}
+main figure.quarto-float-fig:hover { border-color: var(--ag-teal); box-shadow: 0 6px 20px rgba(11, 148, 170, 0.16); }
+main .quarto-figure { margin: 1.6rem 0; }
+main figure.quarto-float-tbl { margin: 1.4rem 0; }
+main figure.quarto-float-tbl > figcaption { text-align: left !important; color: var(--ag-navy); font-weight: 600; }
+main figure.quarto-float-fig > figcaption { text-align: left !important; }
+.ag-notes { font-size: 0.85rem; color: var(--ag-muted); }
+.ag-notes p { margin-bottom: 0.2rem; }
+main dl dt { color: var(--ag-navy); font-weight: 600; margin-top: 0.9rem; }
+main dl dd { margin-left: 0; text-align: justify; }
+
+/* --- Table of contents ------------------------------------------------------------- */
+#TOC { border-left: 1px solid var(--ag-rule); }
+#toc-title { color: var(--ag-navy); font-size: 0.75rem; letter-spacing: 0.12em; text-transform: uppercase; }
+#TOC a { color: var(--ag-muted); border-left: 3px solid transparent; transition: all 0.12s ease; }
+#TOC a:hover { color: var(--ag-navy); background: var(--ag-tint); border-left-color: var(--ag-rule); }
+#TOC a.active { color: var(--ag-navy) !important; border-left-color: var(--ag-teal) !important; font-weight: 600; }
+
+/* --- Callout --------------------------------------------------------------------- */
+.callout { border-radius: 6px; }

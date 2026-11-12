@@ -1,0 +1,471 @@
+---
+title: "Genome assembly report"
+subtitle: "*Examplichthys fictus* — de novo assembly from Oxford Nanopore reads"
+author:
+  - name: "AppGenomics"
+    affiliation: "Client name"
+author-title: "Prepared by"
+affiliation-title: "Prepared for"
+published-title: "Date"
+date: today
+lang: en-GB
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    toc-title: Contents
+    number-sections: true
+    embed-resources: true
+    title-block-banner: true
+    format-links: false
+    css: assets/report.css
+    include-before-body: assets/header.html
+    grid:
+      sidebar-width: 60px
+      body-width: 1040px
+      margin-width: 240px
+      gutter-width: 2rem
+    fig-cap-location: bottom
+    tbl-cap-location: top
+  docx:
+    reference-doc: assets/reference.docx
+    toc: true
+    toc-depth: 2
+    number-sections: true
+    fig-cap-location: bottom
+    tbl-cap-location: top
+execute:
+  echo: false
+---
+
+::: {.callout-warning}
+## Template with example data
+
+Every value, figure and file name in this document is simulated and serves only
+to show the structure of the report. None of it describes a real sample.
+:::
+
+# Summary
+
+A single specimen of *Examplichthys fictus* was sequenced on the Oxford Nanopore
+platform and assembled de novo. The final assembly (version 1.0) spans 816.7 Mb
+in 139 contigs, with a contig N50 of 28.2 Mb, and meets the acceptance
+criteria set for this project, with the qualifications given in @tbl-summary
+and @sec-limitations. It is a contig-level, collapsed
+haploid representation of the genome; chromosome-scale scaffolding would require
+Hi-C data, which were outside the scope of this work.
+
+| Metric | Result | Criterion | Status |
+|---|---:|---:|:---:|
+| Assembly size | 816.7 Mb | 805 Mb ± 10 % | Met |
+| Contigs | 139 | – | – |
+| Contig N50 | 28.2 Mb | > 1 Mb | Met |
+| BUSCO complete | 97.6 % | > 90 % | Met |
+| BUSCO duplicated | 1.2 % | < 5 % | Met |
+| Consensus quality (QV) | 46.2 | > 40 | Estimated¹ |
+| k-mer completeness | 97.9 % | > 90 % | Estimated¹ |
+| Contaminant sequence in final assembly | none detected² | none | Met within scope |
+| Mitochondrial genome | 16,596 bp, circular | complete | Met |
+| Repeat content | 36.4 % | – | – |
+| Protein-coding genes | 24,318 | – | – |
+
+: Key metrics of the final assembly against the acceptance criteria. {#tbl-summary}
+
+::: {.ag-notes}
+¹ Computed from the same reads used to build the assembly; not an independent
+verification (@sec-limitations).
+
+² Within the scope of the screen: adaptors, bacteria, archaea and viruses
+(@sec-contamination).
+:::
+
+# Sample and sequencing data
+
+| Item | Description |
+|---|---|
+| Species | *Examplichthys fictus* (confirmed by COI, @sec-mito) |
+| Specimen | EF-001, adult, muscle tissue |
+| Platform | Oxford Nanopore PromethION, R10.4.1 flow cell |
+| Basecalling | dorado, super-accuracy model (SUP v5.0.0) |
+
+: Sample and sequencing. {#tbl-sample}
+
+Reads were filtered to a minimum mean quality of Q15 and a minimum length of
+1 kb (@tbl-reads). The filtered set corresponds to 86-fold coverage of the
+genome. For assembly, it was reduced to 60-fold coverage, retaining the longest
+and most accurate reads (@fig-reads).
+
+| Read set | Reads | Bases | Read N50 | Mean quality | Coverage |
+|---|---:|---:|---:|---:|---:|
+| Raw | 5,021,884 | 71.3 Gb | 21.7 kb | Q20.8 | 89× |
+| Filtered | 4,107,210 | 69.0 Gb | 22.3 kb | Q21.6 | 86× |
+| Used for assembly | 1,912,655 | 48.3 Gb | 31.4 kb | Q22.9 | 60× |
+
+: Sequencing yield before and after filtering. {#tbl-reads}
+
+![Distribution of sequenced bases by read length in the filtered read set.](figures/read_lengths.png){#fig-reads width=85%}
+
+# Genome profile
+
+The genome size, heterozygosity and repeat content were estimated from the
+21-mer spectrum of the filtered reads, before assembly (@fig-kmer, @tbl-profile).
+The spectrum shows the two peaks expected of a diploid genome, with the
+homozygous peak at about 60-fold k-mer coverage.
+
+| Property | Estimate |
+|---|---:|
+| Haploid genome size | 805 Mb |
+| Heterozygosity | 0.62 % |
+| Repetitive fraction | 34.8 % |
+| Model fit | 96.1 % |
+
+: Genome properties estimated with GenomeScope2. {#tbl-profile}
+
+![21-mer spectrum of the filtered reads with the fitted diploid model. The peak near zero coverage corresponds to sequencing errors.](figures/kmer_spectrum.png){#fig-kmer width=85%}
+
+# Assembly
+
+Two assemblers were run on the same reads and compared before one assembly was
+selected (@tbl-candidates, @fig-nx). The hifiasm assembly was chosen: it is more
+contiguous, has fewer structural errors and has the higher consensus quality,
+with equivalent gene completeness.
+
+| Metric | hifiasm | Flye |
+|---|---:|---:|
+| Total length | 817.1 Mb | 822.7 Mb |
+| Contigs | 142 | 318 |
+| Contig N50 | 28.2 Mb | 14.4 Mb |
+| Contig L50 | 12 | 26 |
+| Largest contig | 40.6 Mb | 19.0 Mb |
+| BUSCO complete | 97.6 % | 97.4 % |
+| BUSCO duplicated | 1.2 % | 1.1 % |
+| Consensus quality (QV) | 46.2 | 44.9 |
+| Structural errors | 21 | 58 |
+| **Selected** | **Yes** | No |
+
+: Comparison of the candidate assemblies, before contaminant removal. The Flye assembly was polished with dorado. {#tbl-candidates}
+
+![Nx curves of the two candidate assemblies. Each curve gives the contig length (y) such that contigs of at least that length contain x % of the assembly.](figures/nx_curve.png){#fig-nx width=85%}
+
+Three contigs were removed as contaminants (@sec-contamination) and the
+mitochondrial genome was added as a separate sequence. The contigs of the final
+assembly are sorted by length and named `ctg000001` to `ctg000139`; the
+mitochondrial genome is named `MT` (@tbl-final).
+
+| Metric | Value |
+|---|---:|
+| Total length | 816.7 Mb |
+| Nuclear contigs | 139 |
+| Contig N50 / L50 | 28.2 Mb / 12 |
+| Contig N90 / L90 | 4.9 Mb / 31 |
+| Largest contig | 40.6 Mb |
+| GC content | 41.5 % |
+| Contigs with a telomere at both ends | 9 |
+| Contigs with a telomere at one end | 22 |
+
+: Final assembly, version 1.0. Telomeres were identified as arrays of the vertebrate repeat TTAGGG. {#tbl-final}
+
+Nine contigs carry telomeric repeats at both ends and are candidate complete
+chromosomes, out of the 24 expected from the karyotype of the species
+(2n = 48). Confirming them would require independent structural evidence, such
+as Hi-C or a genetic map.
+
+# Assembly quality
+
+## Gene completeness
+
+Completeness was assessed with BUSCO against 9,048 genes conserved in
+ray-finned fishes (@fig-busco). In the genome, 97.6 % are complete: most of the
+conserved genes expected in this group were recovered. This does not mean that
+97.6 % of the genome sequence is present. Only 1.2 % are duplicated, so there
+is little redundancy among these genes; whether the two haplotypes were
+collapsed throughout the genome is assessed separately, from the k-mer
+spectrum.
+
+![BUSCO results for the genome and for the predicted proteome.](figures/busco.png){#fig-busco width=85%}
+
+## Consensus accuracy
+
+| Metric | Value | Method |
+|---|---:|---|
+| Consensus quality (QV) | 46.2 | Merqury, k = 21 |
+| k-mer completeness | 97.9 % | Merqury, k = 21 |
+| Consensus quality (QV) | 43.8 | Inspector, read alignment |
+| Structural errors | 21 | Inspector |
+| Small-scale errors per Mb | 38.4 | Inspector |
+| Reads mapped to the assembly | 99.2 % | Inspector |
+
+: Accuracy of the final assembly. {#tbl-accuracy}
+
+A QV of 46.2 corresponds to about one error in every 42,000 bases. Both
+estimates were derived from the same Nanopore reads used to build the assembly
+and are therefore not independent; they are likely to be optimistic
+(@sec-limitations).
+
+## Contamination {#sec-contamination}
+
+The assembly was screened for adaptor sequences (NCBI FCS-adaptor) and for
+foreign organisms (Kraken2). The screen covers bacteria, archaea and viruses;
+it does not detect contamination from other eukaryotes. No adaptors were found.
+Three contigs, totalling
+0.41 Mb, were classified as bacterial and removed; they also stand apart from
+the fish contigs in GC content and read depth (@fig-contamination, @tbl-removed).
+
+| Contig | Length | GC | Read depth | Classification |
+|---|---:|---:|---:|---|
+| ptg000087l | 198,412 bp | 62.1 % | 9× | *Aeromonas* sp. |
+| ptg000102l | 131,960 bp | 63.4 % | 14× | *Aeromonas* sp. |
+| ptg000131l | 79,318 bp | 60.8 % | 11× | Pseudomonadota |
+
+: Contigs removed as contaminants. {#tbl-removed}
+
+![GC content against read depth for each contig. Point area increases with contig length.](figures/contamination.png){#fig-contamination width=85%}
+
+# Mitochondrial genome {#sec-mito}
+
+The mitochondrial genome was recovered as a single circular sequence of
+16,596 bp, with the 37 genes typical of vertebrates: 13 protein-coding genes,
+22 tRNAs and 2 rRNAs (@fig-mito). No frameshifts were detected. The gene order
+is the one shared by most vertebrates, and the longest non-coding segment,
+between tRNA-Pro and tRNA-Phe, is taken to be the control region.
+
+![Map of the mitochondrial genome. Genes on the outer ring are transcribed clockwise and genes on the inner ring anticlockwise. The middle track shows GC content along the sequence, as the deviation from the genome average. The inner track shows GC skew, (G − C) / (G + C), computed on the strand given in the sequence file; it is negative where cytosine exceeds guanine.](figures/mitogenome_map.png){#fig-mito width=100%}
+
+The species was confirmed from the cytochrome c oxidase subunit I (COI) gene:
+the sequence is 99.4 % identical to the reference barcode of
+*Examplichthys fictus* (BOLD record EXFIC001-20), and the next closest species,
+*Examplichthys alter*, is 93.1 % identical.
+
+# Phylogenetic placement {#sec-phylogeny}
+
+The specimen was placed among related species with two independent data sets.
+In the mitochondrial tree (@fig-tree-mito), it groups with the reference
+mitogenome of *Examplichthys fictus* with full support and a very short branch,
+which agrees with the identification by COI. The nuclear tree
+(@fig-tree-nuclear), built from conserved single-copy genes, recovers the same
+relationships among genera, with *Examplichthys alter* as the closest relative.
+
+![Maximum-likelihood tree of the mitochondrial protein-coding genes. Numbers at the nodes are bootstrap support values (%).](figures/tree_mitogenome.png){#fig-tree-mito width=85%}
+
+![Maximum-likelihood tree of single-copy conserved genes (BUSCO) from the nuclear genome. Numbers at the nodes are bootstrap support values (%).](figures/tree_phylogenomic.png){#fig-tree-nuclear width=85%}
+
+# Repeat content
+
+Repeats were identified de novo with RepeatModeler2 and annotated with
+RepeatMasker. In total, 36.4 % of the assembly is repetitive (@tbl-repeats), in
+agreement with the 34.8 % estimated from the reads. DNA transposons are the
+dominant class. The distribution of sequence divergence shows a main episode of
+transposon activity at 8–12 % divergence (@fig-repeats).
+
+| Class | Copies | Length | Share of the genome |
+|---|---:|---:|---:|
+| DNA transposons | 612,480 | 140.5 Mb | 17.2 % |
+| LINEs | 118,902 | 41.7 Mb | 5.1 % |
+| LTR elements | 84,377 | 37.6 Mb | 4.6 % |
+| SINEs | 61,245 | 10.6 Mb | 1.3 % |
+| Unclassified | 201,663 | 56.4 Mb | 6.9 % |
+| Simple and low-complexity repeats | 356,019 | 10.6 Mb | 1.3 % |
+| **Total** | **1,434,686** | **297.4 Mb** | **36.4 %** |
+
+: Repeat content by class. {#tbl-repeats}
+
+![Repeat landscape: share of the genome occupied by each repeat class, by divergence from the family consensus. Lower divergence indicates more recent insertions.](figures/repeat_landscape.png){#fig-repeats width=85%}
+
+# Gene annotation
+
+Protein-coding genes were predicted on the repeat-masked assembly with GALBA,
+using vertebrate protein sequences from OrthoDB as evidence (@tbl-genes). No
+transcriptome data were available for this specimen.
+
+| Metric | Value |
+|---|---:|
+| Protein-coding genes | 24,318 |
+| Transcripts | 27,905 |
+| Mean gene length | 14.8 kb |
+| Mean coding sequence length | 1,512 bp |
+| Mean exons per transcript | 9.1 |
+| Single-exon genes | 2,140 |
+| BUSCO complete (proteome) | 93.1 % |
+
+: Gene annotation. {#tbl-genes}
+
+The proteome recovers 93.1 % of the conserved genes, against 97.6 % in the
+genome (@fig-busco). The difference points to genes that are present in the
+assembly but missing or incomplete in the annotation; its causes were not
+investigated.
+
+# Limitations {#sec-limitations}
+
+- **Contig-level assembly.** Without Hi-C or a genetic map, contigs were not
+  ordered into chromosomes. Nine contigs are candidate complete chromosomes;
+  the others are chromosome arms or fragments.
+- **Accuracy estimates are not independent.** No short-read data were available,
+  so QV and k-mer completeness were computed from the Nanopore reads used for
+  assembly. Systematic errors shared by reads and assembly go undetected.
+- **Collapsed haplotypes.** The assembly represents each locus once. At
+  heterozygous sites it carries one of the two alleles, with no guarantee of
+  consistent phase along a contig. The two partially phased haplotypes are
+  provided as supplementary files and were not polished or screened.
+- **Annotation without transcript evidence.** Gene models rely on protein
+  homology; untranslated regions and alternative transcripts are not reliably
+  represented, and lineage-specific genes may be missing.
+- **Contaminant screen.** The reference database does not include fish. Only
+  sequences classified as bacteria, archaea or viruses were removed.
+
+# Appendix {.appendix}
+
+## Methods
+
+| Step | Tool | Version | Main parameters |
+|---|---|---|---|
+| Read filtering | chopper | 0.15.0 | `-q 15 -l 1000` |
+| Read statistics | NanoPlot; seqkit | 1.48.0; 2.14.0 | |
+| k-mer profile | KMC; GenomeScope2 | 3.2.4; 2.1.0 | `k = 21`, diploid |
+| Read subsampling | Filtlong | 0.3.1 | `--target_bases` for 60× |
+| Assembly | hifiasm | 0.25.0 | `--ont --telo-m CCCTAA` |
+| Assembly | Flye | 2.9.6 | `--nano-hq` |
+| Polishing (Flye) | dorado | 2.1.1 | `aligner --mm2-opts "-x lr:hqae"`; `polish` |
+| Adaptor screen | FCS-adaptor | 0.5.5 | `--euk` |
+| Contaminant screen | Kraken2; KrakenTools | 2.17.2; 1.2.1 | PlusPF-16, `--confidence 0.2` |
+| Mitochondrial genome | MitoHiFi; pyCirclize | 3.2.3; 1.10.1 | contig mode, genetic code 2; circular map |
+| Contiguity | gfastats | 1.3.11 | |
+| Gene completeness | BUSCO | 6.1.0 | `actinopterygii_odb12.2` |
+| Consensus accuracy | Merqury; Inspector | 1.4.1; 1.3.1 | `k = 21`; `--datatype nanopore` |
+| Telomeres | tidk | 0.3.2 | `search --string TTAGGG` |
+| Repeats | RepeatModeler; RepeatMasker | 2.0.7; 4.2.6 | `-LTRStruct`; `-xsmall` |
+| Gene prediction | GALBA | 1.0.11 | OrthoDB Vertebrata proteins |
+| Workflow | Nextflow | 24.10.9 | containers: Docker |
+
+: Software and parameters. {#tbl-methods}
+
+## Delivered files
+
+| File | Content | SHA-256 (first 12 characters) |
+|---|---|---|
+| `EF-001.v1.0.fa.gz` | Final assembly: 139 nuclear contigs and `MT` | `925351fbcfc2` |
+| `EF-001.v1.0.masked.fa.gz` | Final assembly, repeats soft-masked | `4be07a91d3c5` |
+| `EF-001.v1.0.mitogenome.fa` | Mitochondrial genome | `a81f3302e6b9` |
+| `EF-001.v1.0.mitogenome.gb` | Mitochondrial genome, annotated | `0c7d5e19f2aa` |
+| `EF-001.v1.0.repeats.gff.gz` | Repeat annotation | `7f2a6b0c88e1` |
+| `EF-001.v1.0.genes.gtf.gz` | Gene annotation | `d94c1e57a03b` |
+| `EF-001.v1.0.proteins.fa.gz` | Predicted proteins | `61b8f4d27c90` |
+| `EF-001.v1.0.cds.fa.gz` | Coding sequences | `e3a5097bd416` |
+| `EF-001.hap1.fa.gz`, `EF-001.hap2.fa.gz` | Partially phased haplotypes (supplementary) | `b20e…`, `58cd…` |
+| `manifest.json` | Assembly version, checksum and provenance | `2d6f9c41ab07` |
+
+: Files delivered with this report. {#tbl-files}
+
+## Glossary
+
+Assembly
+:   The reconstruction of a genome sequence from sequencing reads. A *de novo*
+    assembly uses no reference genome.
+
+Bootstrap support
+:   A measure, from 0 to 100, of how consistently a branch of a phylogenetic
+    tree is recovered when the analysis is repeated on resampled data.
+
+BUSCO
+:   A set of genes expected to be present in single copy in a taxonomic
+    group. The share recovered measures gene completeness, not the share of the
+    genome that was assembled.
+
+Checksum (SHA-256)
+:   A fingerprint computed from a file. Recomputing it confirms that the file
+    was not altered or corrupted in transfer.
+
+COI
+:   Cytochrome c oxidase subunit I, the mitochondrial gene used as the standard
+    DNA barcode to identify animal species.
+
+Collapsed (haploid) assembly
+:   An assembly in which the two parental copies of each chromosome are
+    represented by a single sequence.
+
+Contamination
+:   Sequence in the assembly that does not belong to the target organism, for
+    example from bacteria, parasites or laboratory adaptors.
+
+Contig
+:   A continuous stretch of assembled sequence, without gaps.
+
+Coverage (depth)
+:   The average number of reads covering each position of the genome; 60×
+    means each base was sequenced about 60 times.
+
+GC content
+:   The share of bases that are guanine or cytosine. It differs between
+    organisms, which helps to recognise foreign sequence.
+
+GC skew
+:   The imbalance between guanine and cytosine on one DNA strand, computed as
+    (G − C) / (G + C). It is positive where guanine is in excess and negative
+    where cytosine is; the complementary strand has the opposite sign.
+
+Gene annotation
+:   The identification of the position and structure of genes in the
+    assembly. Functional annotation assigns a probable function to each gene.
+
+Haplotype
+:   The sequence of one of the two parental copies of a chromosome.
+
+Heterozygosity
+:   The share of positions at which the two parental copies differ.
+
+Hi-C
+:   A sequencing method that captures which parts of the genome are close
+    together in the nucleus; used to order contigs into chromosomes.
+
+k-mer
+:   A sequence of *k* consecutive bases. Counting the k-mers of the reads
+    allows the genome size and heterozygosity to be estimated before assembly.
+
+k-mer completeness
+:   The share of the reliable k-mers of the reads that are found in the
+    assembly.
+
+Kimura divergence
+:   A measure of how much a repeat copy has diverged from the consensus of its
+    family; lower values indicate more recent insertions.
+
+Mitochondrial genome (mitogenome)
+:   The small circular genome of the mitochondria, inherited maternally and
+    separate from the nuclear chromosomes.
+
+N50 and L50
+:   N50 is the contig length such that contigs of at least that length contain
+    half of the assembly; L50 is the number of such contigs. N90 and L90 are the
+    equivalent for 90 % of the assembly.
+
+Phylogenetic tree
+:   A diagram of the evolutionary relationships among species or sequences.
+    Branch lengths represent the amount of sequence change.
+
+Polishing
+:   The correction of residual errors in an assembly using the reads aligned
+    to it.
+
+QV
+:   Consensus quality on the Phred scale: QV 40 is one error in 10,000 bases,
+    QV 50 one in 100,000.
+
+Read
+:   A single DNA fragment as read by the sequencer. Read N50 summarises read
+    length in the same way as contig N50.
+
+Repeats and transposable elements
+:   Sequences present in many copies in the genome. Transposable elements are
+    repeats that can copy or move themselves; the main classes are DNA
+    transposons, LINEs, SINEs and LTR elements.
+
+Soft-masking
+:   Writing repeats in lower-case letters in the sequence file, so that
+    downstream tools can ignore them without losing the sequence.
+
+Structural error
+:   A large-scale assembly error, such as a wrongly joined, inverted,
+    duplicated or missing segment.
+
+Telomere
+:   The repetitive sequence at the ends of chromosomes. A contig with telomeres
+    at both ends is a candidate complete chromosome.
