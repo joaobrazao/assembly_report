@@ -4,7 +4,8 @@
 Usage: collect_results.py --results DIR --release DIR [--trees DIR] [--out results.json]
 
 Every section carries the files it was read from. A section whose inputs are missing is
-recorded with "status": "not assessed"; nothing is invented or filled with defaults.
+recorded with "status": "not assessed"; nothing is invented or filled with defaults. An
+input that is present but does not have the expected content stops the script.
 """
 import argparse
 import csv
@@ -32,6 +33,24 @@ def load(path):
 def first(pattern, base=R):
     hits = sorted(base.glob(pattern))
     return hits[0] if hits else None
+
+
+def for_assembly(folder, suffix):
+    """File of this assembly in a results folder that may hold other samples' files.
+    Files named after the assembly (e.g. fish.v1.0.*) are preferred; files named after the
+    sample only (e.g. fish.divsum) are considered when there is none."""
+    hits = sorted((R / folder).glob(f"*{suffix}"))
+    if len(hits) <= 1:
+        return hits[0] if hits else None
+    stem = Path(manifest.get("assembly") or "").stem            # e.g. fish.v1.0
+    sample = manifest.get("sample")
+    for prefix in (stem, f"{sample}." if sample else None):
+        own = [h for h in hits if prefix and h.name.startswith(prefix)]
+        if len(own) == 1:
+            return own[0]
+        if own:
+            break
+    raise SystemExit(f"{R / folder}: {len(hits)} '*{suffix}' files; cannot tell which belongs to assembly '{stem}'")
 
 
 def fasta_lengths(path):
@@ -124,7 +143,7 @@ else:
     model["mito"] = {"status": "not assessed", "reason": (choice or {}).get("reason")}
 
 # Repeats
-tbl = first("10_repeats/*.tbl")
+tbl = for_assembly("10_repeats", ".tbl")
 if tbl:
     text = tbl.read_text()
     classes = {}
@@ -134,11 +153,14 @@ if tbl:
         if m:
             classes[label] = {"copies": int(m[1]), "bp": int(m[2]), "pct": float(m[3])}
     masked = re.search(r"bases masked:\s+(\d+) bp \(\s*([\d.]+) %\)", text)
+    if not masked:
+        raise SystemExit(f"{tbl}: RepeatMasker summary not recognised")
     landscape = {}
-    divsum = first("10_repeats/*.divsum")
+    divsum = for_assembly("10_repeats", ".divsum") if list((R / "10_repeats").glob("*.divsum")) else None
+
     if divsum:
         dl = divsum.read_text().splitlines()
-        start = next((i for i, l in enumerate(dl) if l.startswith("Div ")), None)
+        start = next((i for i, l in enumerate(dl) if re.match(r"Div\s", l)), None)
         if start is not None:
             names = dl[start].split()[1:]
             for row in dl[start + 1:]:
@@ -163,6 +185,10 @@ if genes:
     bp = (load(busco_p) or {}).get("results", {}) if busco_p else {}
     gap = R / "11_genes" / "busco_genome_vs_proteome.tsv"
     omark = first("11_genes/omark/*_detailed_summary.txt")
+    if (R / "11_genes" / "omark").is_dir() and not omark:
+        raise SystemExit(f"{R / '11_genes' / 'omark'}: OMArk ran but its detailed summary was not found")
+    if busco_p and "Complete percentage" not in bp:
+        raise SystemExit(f"{busco_p}: BUSCO summary not recognised")
     model["genes"] = {"status": "assessed", "models": genes, "provenance": load(R / "11_genes" / "genes_provenance.json"),
                       "busco": {k: bp.get(v) for k, v in (("complete", "Complete percentage"), ("single", "Single copy percentage"),
                                                          ("duplicated", "Multi copy percentage"), ("fragmented", "Fragmented percentage"),

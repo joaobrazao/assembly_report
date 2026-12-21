@@ -13,6 +13,7 @@ reference length are treated as mitochondrial and the rule used is recorded.
 """
 import argparse
 import re
+import sys
 from collections import defaultdict
 from pathlib import Path
 
@@ -21,7 +22,7 @@ p.add_argument("fasta")
 p.add_argument("stats")
 p.add_argument("name")
 p.add_argument("--blast")
-p.add_argument("--min_cover", type=float, default=0.8)
+p.add_argument("--min_cover", type=float, default=0.5)
 a = p.parse_args()
 
 ref_len, listed = None, {}
@@ -64,6 +65,8 @@ for line in open(a.fasta):
         seqs[current].append(line.strip())
 seqs = {k: "".join(v) for k, v in seqs.items()}
 
+if listed and not have_blast:
+    print("WARNING: no BLAST table; using the length rule (contig <= 1.5 x reference)", file=sys.stderr)
 rule = (f"BLAST hits to the reference cover >= {a.min_cover:.0%} of the contig" if have_blast
         else "no BLAST table: contig length <= 1.5 x reference")
 with open(f"{a.name}.mito_contigs.tsv", "w") as t, open(f"{a.name}.nuclear.fa", "w") as out:

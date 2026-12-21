@@ -26,7 +26,10 @@ a = p.parse_args()
 REL, RES, OUT = Path(a.release), Path(a.results), Path(a.out)
 OUT.mkdir(parents=True, exist_ok=True)
 manifest = json.loads((REL / "manifest.json").read_text())
+manifest.setdefault("sample", "assembly")          # a hand-written manifest may give only "assembly"
+manifest.setdefault("version", "unversioned")
 prefix = f"{manifest['sample']}.v{manifest['version']}"
+stem = Path(manifest["assembly"]).stem
 choice = {}
 if (REL / "evidence" / "mito_choice.json").is_file():
     choice = json.loads((REL / "evidence" / "mito_choice.json").read_text())
@@ -34,6 +37,11 @@ if (REL / "evidence" / "mito_choice.json").is_file():
 
 def first(base, pattern):
     hits = sorted(Path(base).glob(pattern))
+    own = [h for h in hits if h.name.startswith(stem)]      # the folder may hold other samples' files
+    if len(hits) > 1 and len(own) == 1:
+        return own[0]
+    if len(hits) > 1:
+        raise SystemExit(f"{base}: {len(hits)} files match {pattern}; cannot tell which belongs to {stem}")
     return hits[0] if hits else None
 
 
@@ -42,7 +50,8 @@ items = [  # (source, delivered name, content, compress)
     (REL / manifest["mitogenome"] if manifest.get("mitogenome") else None, f"{prefix}.mitogenome.fa", "Mitochondrial genome", False),
     (RES / "06_mito" / str(choice.get("source_candidate")) / "mitohifi" / "final_mitogenome.gb",
      f"{prefix}.mitogenome.gb", "Mitochondrial genome, annotated (GenBank)", False),
-    (REL / manifest["contig_names"], f"{prefix}.contig_names.tsv", "Released and original contig names, with lengths", False),
+    (REL / manifest["contig_names"] if manifest.get("contig_names") else None, f"{prefix}.contig_names.tsv",
+     "Released and original contig names, with lengths", False),
     (first(RES / "10_repeats", "*.masked"), f"{prefix}.nuclear.masked.fa.gz", "Nuclear contigs only, repeats soft-masked", True),
     (first(RES / "10_repeats", "*.out.gff"), f"{prefix}.repeats.gff.gz", "Repeat annotation (nuclear contigs)", True),
     (first(RES / "10_repeats", "db-families.fa"), f"{prefix}.repeat_library.fa.gz", "De novo repeat library", True),
@@ -85,7 +94,8 @@ delivered = dict(manifest)
 delivered.update(assembly=f"{prefix}.fa.gz", assembly_compressed="gzip",
                  sha256_of="uncompressed assembly FASTA",
                  mitogenome=f"{prefix}.mitogenome.fa" if manifest.get("mitogenome") else None,
-                 contig_names=f"{prefix}.contig_names.tsv", decision="decision.json",
+                 contig_names=f"{prefix}.contig_names.tsv" if manifest.get("contig_names") else None,
+                 decision="decision.json" if (REL / "decision.json").is_file() else None,
                  evidence="evidence" if evidence.is_dir() else None)
 (OUT / "manifest.json").write_text(json.dumps(delivered, indent=2) + "\n")
 rows.append(("manifest.json", "Release record: version, checksums, provenance (delivered file names)",

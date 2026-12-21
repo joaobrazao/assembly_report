@@ -1,6 +1,9 @@
 // Stages: decontam, mito, evaluate, freeze
 
 process FCS_ADAPTOR {
+    // Runs at the start of the 'mito' stage, before the mitochondrial contigs are separated;
+    // its report is kept with the other contamination results
+    label 'fcsadaptor'
     container 'appgenomics/fcs-adaptor:0.5.5'   // ncbi/fcs-adaptor:0.5.5 with /bin/bash; containers/fcs-adaptor
     publishDir "${params.outdir}/07_decontam", mode: 'copy', pattern: '*.txt'
 
@@ -71,6 +74,7 @@ process CONTIG_DEPTH {
 process CONTIG_REVIEW {
     // Removes a contig only when a non-eukaryotic classification is supported by atypical
     // GC or depth; otherwise it is kept and flagged for review (bin/review_contigs.py)
+    label 'pytools'
     container 'appgenomics/pytools:1.0'
     publishDir "${params.outdir}/07_decontam", mode: 'copy'
 
@@ -148,7 +152,14 @@ process MITOHIFI {
     fi
     # BLAST table of contigs against the reference, for the NUMT rule in SPLIT_MITO
     hits=\$(find . -name contigs.blastn | head -n 1)
-    if [ -n "\$hits" ]; then cp "\$hits" hits.blastn; else : > hits.blastn; fi
+    if [ -n "\$hits" ]; then
+        cp "\$hits" hits.blastn
+    else
+        : > hits.blastn
+        if [ -s final_mitogenome.fasta ]; then
+            echo "WARNING: MitoHiFi BLAST table (contigs.blastn) not found; SPLIT_MITO falls back to the length rule" >&2
+        fi
+    fi
     """
 
     stub:
@@ -157,6 +168,7 @@ process MITOHIFI {
 
 process MITO_MAP {
     // Circular map of the mitogenome (bin/plot_mitogenome.py), for the report
+    label 'pytools'
     container 'appgenomics/pytools:1.0'      // built from containers/pytools
     publishDir "${params.outdir}/06_mito/${name}", mode: 'copy'
 
@@ -168,7 +180,7 @@ process MITO_MAP {
 
     script:
     """
-    plot_mitogenome.py $genbank mitogenome_map.png --title "${params.species ?: 'Mitochondrial genome'}"
+    plot_mitogenome.py $genbank mitogenome_map.png --title "${params.species ?: params.sample}"
     """
 
     stub:
@@ -178,6 +190,7 @@ process MITO_MAP {
 process SPLIT_MITO {
     // Drops mitochondrial contigs from the nuclear set; contigs only partly covered by
     // the reference mitogenome are kept and flagged as possible NUMT carriers (bin/split_mito.py)
+    label 'pytools'
     container 'appgenomics/pytools:1.0'
     publishDir "${params.outdir}/06_mito/${name}", mode: 'copy', pattern: '*.tsv'
 
@@ -202,6 +215,7 @@ process SPLIT_MITO {
 
 process MITO_SELECT {
     // One mitogenome for the sample, chosen on quality (bin/select_mitogenome.py)
+    label 'pytools'
     container 'appgenomics/pytools:1.0'
     publishDir "${params.outdir}/06_mito", mode: 'copy', pattern: 'mito_choice.json'
 
@@ -369,8 +383,12 @@ process FREEZE {
     seqkit replace -p '.+' -r 'ctg{nr}' --nr-width 6 sorted.fa > ${prefix}.fa
     printf 'final_id\\toriginal_id\\tlength\\n' > ${prefix}.contig_names.tsv
     paste <(seqkit seq -n -i ${prefix}.fa) <(seqkit fx2tab -n -i -l sorted.fa) >> ${prefix}.contig_names.tsv
-    seqkit head -n 1 $mito > mito_one.fa
-    seqkit replace -p '.+' -r 'MT' mito_one.fa > ${prefix}.mitogenome.fa
+    # the mitogenome is an empty file when no candidate assembled it
+    : > ${prefix}.mitogenome.fa
+    if [ -s $mito ]; then
+        seqkit head -n 1 $mito > mito_one.fa
+        seqkit replace -p '.+' -r 'MT' mito_one.fa > ${prefix}.mitogenome.fa
+    fi
     if [ -s ${prefix}.mitogenome.fa ]; then
         cat ${prefix}.mitogenome.fa >> ${prefix}.fa
         seqkit fx2tab -n -i -l mito_one.fa | awk '{print "MT\\t" \$0}' >> ${prefix}.contig_names.tsv
@@ -390,6 +408,7 @@ process FREEZE {
 process RELEASE_RECORD {
     // manifest.json and evidence/: everything needed to audit the frozen assembly,
     // with paths relative to the folder (bin/write_manifest.py)
+    label 'pytools'
     container 'appgenomics/pytools:1.0'
     publishDir "${params.outdir}/09_freeze", mode: 'copy'
 
@@ -432,6 +451,7 @@ process RELEASE_RECORD {
 
 process SUMMARISE {
     // One metrics.json per candidate (bin/summarise_candidate.py)
+    label 'pytools'
     container 'appgenomics/pytools:1.0'
     publishDir "${params.outdir}/08_evaluate/${name}", mode: 'copy'
 
@@ -461,6 +481,7 @@ process SUMMARISE {
 
 process COMPARE {
     // Candidates against conf/criteria.yaml, with EBP-style notation (bin/compare_candidates.py)
+    label 'pytools'
     container 'appgenomics/pytools:1.0'
     publishDir "${params.outdir}/08_evaluate", mode: 'copy'
 
@@ -485,6 +506,7 @@ process COMPARE {
 
 process DECISION {
     // Records why the frozen candidate was accepted (bin/compare_candidates.py decide)
+    label 'pytools'
     container 'appgenomics/pytools:1.0'
 
     input:

@@ -48,7 +48,10 @@ def sha256(path) {
 def provenance() {
     def dir = file("${workflow.workDir}/provenance")
     dir.mkdirs()
-    dir.resolve('params.json').text = groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(params))
+    // rewritten only when the content changes: an unchanged file keeps its timestamp, so
+    // -resume does not repeat the release record
+    def put = { name, text -> def f = dir.resolve(name); if (!f.exists() || f.text != text) f.text = text }
+    put('params.json', groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(params)))
     def rows = ['process\tcontainer']
     file("${projectDir}/modules").listFiles().sort().each { f ->
         def proc = null
@@ -59,16 +62,16 @@ def provenance() {
             if (c && proc) rows << "${proc}\t${c[0][1]}"
         }
     }
-    dir.resolve('software.tsv').text = rows.join('\n') + '\n'
+    put('software.tsv', rows.join('\n') + '\n')
     def git = { args -> try { "git -C ${projectDir} ${args}".execute().text.trim() } catch (e) { '' } }
     def kdb = params.kraken_db ? file(params.kraken_db) : null
     def run = [pipeline_revision: git('rev-parse HEAD') ?: null,
                pipeline_uncommitted_changes: git('status --porcelain') ? true : false,
-               nextflow_version: nextflow.version.toString(), run_name: workflow.runName,
+               nextflow_version: nextflow.version.toString(),
                kraken_db: kdb ? [name: kdb.name, hash_k2d_bytes: kdb.resolve('hash.k2d').size(),
                                  hash_k2d_modified: new Date(kdb.resolve('hash.k2d').lastModified()).format('yyyy-MM-dd')] : null,
                busco_lineage: params.busco_lineage]
-    dir.resolve('run.json').text = groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(run))
+    put('run.json', groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(run)))
     Channel.of([dir.resolve('params.json'), dir.resolve('software.tsv'), dir.resolve('run.json')])
 }
 
@@ -158,7 +161,10 @@ workflow ASSEMBLY {
     // polishing check: each polished draft before and after polishing, at the same point
     // (before purging, mitogenome separation and contamination review). Merqury uses the
     // same reads as the polishing, so the QV gain is indicative only.
-    polish_check = gate(to_polish.yes.map { name, fasta -> tuple("${name}_unpolished".toString(), fasta) }
+    // It costs a BUSCO and a Merqury run on two extra assemblies per polished candidate;
+    // --polish_check false skips it.
+    polish_check = !params.polish_check ? Channel.empty() :
+        gate(to_polish.yes.map { name, fasta -> tuple("${name}_unpolished".toString(), fasta) }
         .mix(DORADO_POLISH.out.map { name, fasta -> tuple("${name}_polished".toString(), fasta) }), 'evaluate')
     GFASTATS_DRAFT(polish_check)
     BUSCO_DRAFT(polish_check, 'genome', busco_dl)
@@ -182,7 +188,9 @@ workflow ASSEMBLY {
                  Channel.of(file("${projectDir}/conf/criteria.yaml")))
             .collect()
         RELEASE_RECORD(FREEZE.out, DECISION.out, MITO_SELECT.out.choice, evidence_files, provenance())
-        frozen = RELEASE_RECORD.out.fasta
+        // The annotation waits for the release record but takes the FASTA from FREEZE: its path
+        // does not change when the record is rewritten, so -resume keeps the annotation cached
+        frozen = FREEZE.out.map { it[0] }.combine(RELEASE_RECORD.out.manifest).map { fasta, manifest -> fasta }
         release = RELEASE_RECORD.out.evidence
         mito_choice = MITO_SELECT.out.choice.map { ['06_mito/mito_choice.json', it] }
     }
@@ -307,14 +315,15 @@ workflow {
     // package and report, from the release folder and the published results
     release_dir = params.manifest ? Channel.value(file(params.manifest).toAbsolutePath().parent)
                                   : evidence.map { it.parent }
-    // results tree: this run's outputs by channel (it waits for all of them), plus an earlier
-    // output folder for what this run did not produce (e.g. assembly results with --manifest).
-    // Runs only once there is a release to package.
+    // results tree: this run's outputs by channel (it waits for all of them). A run that starts
+    // from a manifest did not produce the assembly results (nor, with --from report, the
+    // annotation): those are taken from the existing output folder. Runs only once there is a
+    // release to package.
     if (upto('package')) {
-        def base = file(params.outdir).toAbsolutePath()
+        def base = params.manifest ? file(params.outdir).toAbsolutePath() : null
         entries = report_files.toList().map { [it] }.combine(release_dir.first()).map { l, r -> l }
         RESULTS_TREE(entries.map { l -> l.collect { it[1] } }, entries.map { l -> l.collect { it[0] } },
-                     base.exists() ? base : [])
+                     base && base.exists() ? base : [])
         PACKAGE(release_dir, RESULTS_TREE.out)
         REPORT_INPUTS(file("${projectDir}/report"), gate(release_dir, 'report'), RESULTS_TREE.out,
                       params.trees ? file(params.trees, checkIfExists: true) : [], PACKAGE.out.inventory)

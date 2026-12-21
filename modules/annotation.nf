@@ -100,6 +100,7 @@ process GALBA {
 
 process GENE_QC {
     // Gene-model checks and protein-evidence provenance (bin/gene_model_stats.py)
+    label 'pytools'
     container 'appgenomics/pytools:1.0'
     publishDir "${params.outdir}/11_genes", mode: 'copy'
 
@@ -161,6 +162,7 @@ process OMARK {
 
 process BUSCO_GAP {
     // BUSCO genes complete in the genome but missing or fragmented in the proteome
+    label 'pytools'
     container 'appgenomics/pytools:1.0'
     publishDir "${params.outdir}/11_genes", mode: 'copy'
 
@@ -182,6 +184,7 @@ process RESULTS_TREE {
     // Results for the package and report, passed by channel (publishDir is asynchronous,
     // so downstream steps must not read the output folder); an earlier output folder
     // fills in what this run did not produce (bin/build_results_tree.py)
+    label 'pytools'
     container 'appgenomics/pytools:1.0'
 
     input:
@@ -202,6 +205,7 @@ process RESULTS_TREE {
 
 process PACKAGE {
     // Client delivery: compressed files, inventory with checksums, usage notes
+    label 'pytools'
     container 'appgenomics/pytools:1.0'
     publishDir "${params.outdir}/13_delivery", mode: 'copy'
 
@@ -222,6 +226,7 @@ process PACKAGE {
 
 process REPORT_INPUTS {
     // Results model (results.json) and the generated report sections
+    label 'pytools'
     container 'appgenomics/pytools:1.0'
     publishDir "${params.outdir}/12_report", mode: 'copy', pattern: 'results.json'
 

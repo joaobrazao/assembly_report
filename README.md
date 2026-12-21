@@ -48,6 +48,14 @@ docker build -t appgenomics/pytools:1.0 containers/pytools
 docker build -t appgenomics/fcs-adaptor:0.5.5 containers/fcs-adaptor
 ```
 
+With Apptainer (`-profile apptainer`) the two local images are read as SIF files from
+`containers/` (`--sif_dir`), built once from the Docker images (untested):
+
+```bash
+apptainer build containers/pytools_1.0.sif docker-daemon://appgenomics/pytools:1.0
+apptainer build containers/fcs-adaptor_0.5.5.sif docker-daemon://appgenomics/fcs-adaptor:0.5.5
+```
+
 ### 1. Assembly group, up to the comparison
 
 ```bash
@@ -58,7 +66,9 @@ nextflow run main.nf -resume --reads_bam data/reads.bam \
 
 Check `02_kmer_profile/profile_check.json` before trusting `--genome_size`, and
 read `08_evaluate/comparison.tsv`, which compares the candidates against
-`conf/criteria.yaml` and shows each polished draft before and after polishing.
+`conf/criteria.yaml` and shows each polished draft before and after polishing
+(`--polish_check false` skips that check, which costs a BUSCO and a Merqury run
+on two extra assemblies).
 
 ### 2. Freeze the chosen candidate
 
@@ -75,6 +85,8 @@ criterion is not met, for example a lineage with a recent genome duplication.
 `09_freeze/` then holds the assembly, its checksum, the contig-name table,
 `decision.json`, `manifest.json` and `evidence/` (summaries, criteria,
 parameters, container list). Paths are relative, so the folder can be moved.
+Without `--until freeze` the run continues into the annotation; `-resume` keeps
+the annotation cached when the release record is rewritten.
 
 ### 3. Annotation, package and report, from a frozen assembly
 
@@ -87,7 +99,9 @@ nextflow run main.nf --manifest results/09_freeze/manifest.json --from report   
 
 On reopening, the assembly checksum is verified and the sample name comes from
 the manifest. A hand-written manifest needs at least `assembly`; `sha256`,
-`sample`, `version`, `mito_id` and `evidence` are used if present.
+`sample`, `version`, `mito_id`, `contig_names` and `evidence` are used if
+present. Assembly results for the package and the report are then taken from
+the existing `--outdir`, if it holds them.
 
 ## Decisions and rules
 
@@ -101,7 +115,8 @@ the manifest. A hand-written manifest needs at least `assembly`; `sha256`,
   EBP-style notation carries an asterisk for that reason.
 - **Mitogenome**: separated before the contamination review, so its high depth
   cannot get it removed. A MitoHiFi hit is mitochondrial when the reference
-  covers ≥ 80 % of it (`--mito_min_cover`), whatever its length (concatemers);
+  matches ≥ 50 % of it (`--mito_min_cover`, MitoHiFi's own threshold; the
+  reference is usually another species), whatever its length (concatemers);
   partly covered contigs stay nuclear and are flagged as possible NUMT carriers.
   The sample's mitogenome is the frozen candidate's if complete, otherwise the
   best among candidates; the choice and the reference accession are recorded.
@@ -123,7 +138,11 @@ the manifest. A hand-written manifest needs at least `assembly`; `sha256`,
 - Known open issues: `dorado polish` failed in the last synthetic run (cause
   not investigated); the `appgenomics/fcs-adaptor` image is untested.
 - Thresholds (GenomeScope fit 90 %, size 10 %, GC 5 points, depth ratio 0.25,
-  mito cover 0.8, telomere repeats 25 per window) are uncalibrated.
+  mito cover 0.5, telomere repeats 25 per window) are uncalibrated.
+- The result parsers (gfastats, BUSCO, Merqury, Inspector, tidk, RepeatMasker,
+  OMArk) stop with an error when a file is present but not recognised, rather
+  than reporting "not assessed"; except for GenomeScope, none has yet been
+  checked against real output.
 - False duplications are not computed (Merqury spectrum shown for inspection).
 - Not tested: real ONT data, a realistic genome size, Apptainer.
 

@@ -152,6 +152,7 @@ process GENOMESCOPE {
 
 process PROFILE_CHECK {
     // Model fit and stability across k before the size is used (bin/check_genomescope.py)
+    label 'pytools'
     container 'appgenomics/pytools:1.0'
     publishDir "${params.outdir}/02_kmer_profile", mode: 'copy'
 

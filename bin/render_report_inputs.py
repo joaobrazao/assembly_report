@@ -6,7 +6,8 @@ Usage: render_report_inputs.py results.json OUTDIR [--example]
 OUTDIR receives one Markdown file per section (included by report/report.qmd) and the
 figures. Every statement is derived from a value in results.json; a missing value is
 written as "not assessed", never filled in. --example adds the banner that marks the
-template's simulated data.
+template's simulated data. Requires Python 3.12 or later (nested quotes in f-strings); it
+runs in the appgenomics/pytools image.
 """
 import argparse
 import json
@@ -371,7 +372,7 @@ if rep.get("status") == "assessed":
 
 : Repeat content of the nuclear assembly (RepeatModeler2 library, RepeatMasker). {{#tbl-repeats}}
 
-The distribution of divergence from the family consensus (@fig-repeats) describes the age structure of the repeat
+The distribution of divergence from the family consensus{' (@fig-repeats)' if img_r else ''} describes the age structure of the repeat
 copies; lower divergence corresponds to more similar, typically more recent, copies. Interpreting peaks as bursts
 of transposition would require further evidence.
 

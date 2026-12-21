@@ -18,9 +18,17 @@ import shutil
 from pathlib import Path
 
 # outputs read by bin/collect_results.py and bin/package_delivery.py
-BASE_PATTERNS = ["01_reads_qc/seqkit_stats.tsv", "02_kmer_profile/*", "06_mito/*", "07_decontam/*.tsv",
-                 "07_decontam/*.png", "07_decontam/*.txt", "08_evaluate/comparison.json",
-                 "08_evaluate/*/merqury/*.png", "10_repeats/*", "11_genes/*"]
+BASE_PATTERNS = [
+    "01_reads_qc/seqkit_stats.tsv",
+    "02_kmer_profile/profile_check.json", "02_kmer_profile/genomescope_k*/*_linear_plot.png",
+    "06_mito/mito_choice.json", "06_mito/*/mitogenome_map.png", "06_mito/*/mitohifi/final_mitogenome.gb",
+    "07_decontam/*.contig_review.tsv", "07_decontam/*.contig_review.png", "07_decontam/*.fcs_adaptor_report.txt",
+    "08_evaluate/comparison.json", "08_evaluate/*/merqury/*spectra-cn.fl.png",
+    "10_repeats/*.tbl", "10_repeats/*.divsum", "10_repeats/*.masked", "10_repeats/*.out.gff", "10_repeats/db-families.fa",
+    "11_genes/gene_models.json", "11_genes/genes_provenance.json", "11_genes/busco_genome_vs_proteome.tsv",
+    "11_genes/busco_proteome/short_summary*.json", "11_genes/galba/galba.gtf", "11_genes/galba/galba.aa",
+    "11_genes/galba/galba.codingseq", "11_genes/omark/*",
+]
 
 p = argparse.ArgumentParser()
 p.add_argument("out")
