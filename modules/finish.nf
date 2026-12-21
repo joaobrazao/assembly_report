@@ -259,11 +259,11 @@ process GFASTATS {
 process BUSCO {
     label 'heavy'
     container 'ezlabgva/busco:v6.1.0_cv3'
-    publishDir { mode == 'genome' ? "${params.outdir}/08_evaluate/${name}" : "${params.outdir}/11_genes" }, mode: 'copy'
+    publishDir { busco_mode == 'genome' ? "${params.outdir}/08_evaluate/${name}" : "${params.outdir}/11_genes" }, mode: 'copy'
 
     input:
     tuple val(name), path(fasta)
-    val mode                        // genome | proteins
+    val busco_mode                  // genome | proteins (not 'mode': clashes with publishDir's mode)
     path downloads                  // optional pre-downloaded BUSCO data
 
     output:
@@ -274,7 +274,7 @@ process BUSCO {
     script:
     def dl = downloads ? "--download_path $downloads --offline" : ''
     """
-    busco -i $fasta -m $mode -l ${params.busco_lineage} -c $task.cpus -o busco_${name} $dl
+    busco -i $fasta -m $busco_mode -l ${params.busco_lineage} -c $task.cpus -o busco_${name} $dl
     """
 
     stub:
