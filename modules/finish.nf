@@ -232,7 +232,7 @@ process MITO_SELECT {
     script:
     def args = names.collect { n -> "${n}=${n}.mito.fa,${n}.mito_stats.tsv" }.join(' ')
     """
-    select_mitogenome.py --chosen $chosen --order ${params.assemblers} --reference "$reference" $args
+    select_mitogenome.py --chosen $chosen --order ${params.assembly ? params.assembly_label : params.assemblers} --reference "$reference" $args
     """
 
     stub:

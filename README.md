@@ -70,6 +70,17 @@ read `08_evaluate/comparison.tsv`, which compares the candidates against
 (`--polish_check false` skips that check, which costs a BUSCO and a Merqury run
 on two extra assemblies).
 
+### 1b. An assembly made outside the pipeline
+
+```bash
+nextflow run main.nf --reads_bam data/reads.bam --assembly assembly.fasta \
+    --assembly_label flye_raw --kraken_db /path/to/k2_pluspf_16gb
+```
+
+The `assembly` stage is skipped and the FASTA becomes the only candidate
+(`--freeze flye_raw`). It is polished with dorado unless `--polish_external false`;
+all other stages run as usual, so the reads are still required.
+
 ### 2. Freeze the chosen candidate
 
 ```bash

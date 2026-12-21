@@ -2,6 +2,7 @@
 
 // Fish genome assembly, annotation and report from ONT reads.
 // Entry points: --reads_bam (from the reads) or --manifest (from a frozen assembly).
+//               --reads_bam with --assembly skips the assembly stage and evaluates that FASTA.
 // Stop point:   --until <stage>.
 
 import groovy.json.JsonSlurper
@@ -18,6 +19,9 @@ def stages() {
     ['reads_qc', 'kmer', 'assembly', 'polish', 'purge', 'mito', 'decontam', 'evaluate', 'freeze',
      'repeats', 'genes', 'package', 'report']
 }
+
+// Candidate names: the external assembly alone, or the assemblers run by the pipeline
+def candidates() { params.assembly ? [params.assembly_label] : params.assemblers.tokenize(',') }
 
 // True if the stage is at or before --until
 def upto(stage) { stages().indexOf(stage) <= stages().indexOf(params.until) }
@@ -81,7 +85,7 @@ workflow ASSEMBLY {
     bam
 
     main:
-    asms = params.assemblers.tokenize(',')
+    asms = candidates()
     busco_dl = params.busco_downloads ? file(params.busco_downloads, checkIfExists: true) : []
 
     // reads_qc
@@ -102,19 +106,25 @@ workflow ASSEMBLY {
 
     // assembly
     asm_reads = gate(reads, 'assembly')
-    if (params.genome_size) {
+    if (params.genome_size && !params.assembly) {
         SUBSAMPLE(asm_reads, bases(params.genome_size) * params.target_cov)
         asm_reads = SUBSAMPLE.out
     }
     // statistics of the raw, filtered and (if subsampled) assembly reads
-    READ_STATS(BAM_TO_FASTQ.out.fastq.mix(FILTER_READS.out).mix(params.genome_size ? SUBSAMPLE.out : Channel.empty()).collect())
-    HIFIASM(asm_reads.filter { 'hifiasm' in asms })
-    FLYE(asm_reads.filter { 'flye' in asms })
-    drafts = HIFIASM.out.fasta.mix(FLYE.out.fasta)
+    READ_STATS(BAM_TO_FASTQ.out.fastq.mix(FILTER_READS.out).mix(params.genome_size && !params.assembly ? SUBSAMPLE.out : Channel.empty()).collect())
+    if (params.assembly) {
+        // assembled outside the pipeline: it enters as the only candidate
+        drafts = Channel.of(tuple(params.assembly_label, file(params.assembly, checkIfExists: true)))
+    }
+    else {
+        HIFIASM(asm_reads.filter { 'hifiasm' in asms })
+        FLYE(asm_reads.filter { 'flye' in asms })
+        drafts = HIFIASM.out.fasta.mix(FLYE.out.fasta)
+    }
 
     // polish
     to_polish = gate(drafts, 'polish').branch { name, fasta ->
-        yes: name == 'flye' || params.polish_hifiasm
+        yes: params.assembly ? params.polish_external : (name == 'flye' || params.polish_hifiasm)
         no: true
     }
     DORADO_ALIGN(to_polish.yes, bam)
@@ -226,8 +236,10 @@ workflow {
         error "Invalid --until '${params.until}'. Stages: ${stages().join(', ')}"
     if ((params.reads_bam == null) == (params.manifest == null))
         error "Provide exactly one entry point: --reads_bam or --manifest"
-    if (params.freeze && !(params.freeze in params.assemblers.tokenize(',')))
-        error "--freeze '${params.freeze}' is not among --assemblers '${params.assemblers}'"
+    if (params.assembly && !params.reads_bam)
+        error "--assembly needs --reads_bam (the reads are used for polishing and evaluation)"
+    if (params.freeze && !(params.freeze in candidates()))
+        error "--freeze '${params.freeze}' is not among the candidates: ${candidates().join(', ')}"
     if (!(params.from in ['repeats', 'report']))
         error "Invalid --from '${params.from}': repeats | report"
     if (params.from == 'report' && !params.manifest)
@@ -271,7 +283,7 @@ workflow {
         mito_id = 'MT'
         if (upto('freeze') && !params.freeze)
             log.info "No --freeze given: the run stops after 'evaluate'. Compare ${outdir}/08_evaluate, " +
-                     "then relaunch with -resume --freeze <${params.assemblers.replace(',', '|')}>"
+                     "then relaunch with -resume --freeze <${candidates().join('|')}>"
     }
 
     // repeats, on the nuclear sequences only (skipped with --from report: results already exist)
