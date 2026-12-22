@@ -263,7 +263,7 @@ process BUSCO {
 
     input:
     tuple val(name), path(fasta)
-    val busco_mode                  // genome | proteins (not 'mode': clashes with publishDir's mode)
+    val busco_mode                  // genome | proteins
     path downloads                  // optional pre-downloaded BUSCO data
 
     output:
